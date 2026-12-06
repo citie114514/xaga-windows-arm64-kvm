@@ -1,6 +1,6 @@
 # 路线 B：KVM ARM64 + virtio-gpu / Venus
 
-> **状态**：B1（2D 显示）可立即交付；B2（Linux guest vkcube）待验证；B3（Windows 3D）为实验性。
+> **状态**：**B2 已通过（2026-12-07 实测）** —— venus 全链路在 xaga 上打通；B1（2D 显示）可立即交付；B3（Windows 3D）为实验性。
 > **适用 guest**：Windows 11 ARM64（B1/B3）、Linux ARM64（B2）。
 > **前置**：需要 `/dev/kvm`，即已刷 NoGZ tee 补丁（见 `docs/01`）。
 
@@ -116,6 +116,66 @@ vkcube
 - **目标只能是「能显示、轻量 D3D 能跑」，不承诺游戏性能**
 
 **降级预案**：若 `viogpu3d` 不可用，Windows 侧维持 B1（WARP），把 B2 的成果用于 Linux guest 的 GPU 加速——这对 xaga 主线 Linux 社区同样是硬通货。
+
+---
+
+## 2.5 B2 闸门实测（已通过，2026-12-07）
+
+**guest venus ICD → vtest socket → 宿主 bionic virglrenderer → PanVK → Mali-G610，端到端跑通。**
+
+```
+$ vulkaninfo --summary   # 在 Ubuntu 24.04 chroot 内
+GPU0:
+    apiVersion    = 1.1.177
+    driverVersion = 25.2.8
+    vendorID      = 0x13b5          (ARM)
+    deviceID      = 0xa8670000      (Mali-G610)
+    deviceName    = Virtio-GPU Venus (Mali-G610 MC6)
+    driverID      = DRIVER_ID_MESA_VENUS
+    conformanceVersion = 1.4.0.0
+
+$ vkcube
+Selected GPU 0: Virtio-GPU Venus (Mali-G610 MC6), type: IntegratedGpu
+```
+
+完整记录见 [`gpu/scripts/probe-report-2026-12-07-venus.json`](../gpu/scripts/probe-report-2026-12-07-venus.json)。
+
+### 编译宿主侧时踩的七个坑
+
+| # | 问题 | 解法 |
+|---|---|---|
+| 1 | epoxy 是硬依赖，Android 交叉编译缺它 | 自己交叉编译 libepoxy 1.5.10（`-Dglx=no -Degl=yes`） |
+| 2 | meson 交叉文件双引号被拒 | 必须用单引号 |
+| 3 | `sys_root` 导致 pkg-config 路径二次加前缀 | 去掉 `sys_root`，改用 `pkg_config_libdir` |
+| 4 | mesa 的 `DETECT_OS_ANDROID` 要 `log/log.h` 与 `cutils/properties.h` | 写 shim 头 + `property_get` 桩 |
+| 5 | venus 只走 minigbm 分配（Android 无 `/dev/dri`） | **patch 0001 AHB 分配器**（见下） |
+| 6 | render_server 硬编码 `/usr/local/libexec`（Android `/usr` 只读） | 编译时 `--prefix` / `--libexecdir` 改路径 |
+| 7 | adb shell 退出杀 nohup 进程 | `setsid` + `</dev/null` |
+
+### patch 0001 · AHB 分配器要点
+
+virglrenderer 1.3.0 上游只通过 minigbm 分配可导出内存，Android 上没有 `/dev/dri` 就完全走不通。补丁做法：
+
+```c
+AHardwareBuffer_allocate(&desc, &ahb);
+const native_handle_t *nh = AHardwareBuffer_getNativeHandle(ahb);
+int fd = os_dupfd_cloexec(nh->data[0]);
+*out_fd_info = (VkImportMemoryFdInfoKHR){
+   .fd = fd, .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT };
+```
+
+**两个易踩的点**：
+
+1. NDK 头文件**没有**声明 `AHardwareBuffer_getNativeHandle`，但 `libandroid.so` **导出**这个符号。必须自己声明，并自带 `native_handle_t` 定义（`data` 数组不能用零长，clang `-Werror=zero-length-array` 会拒）。
+2. 链接要加 `-landroid`。
+
+补丁是可重放的 Python 脚本：[`gpu/patches/0001-venus-ahb-allocator.patch.py`](../gpu/patches/0001-venus-ahb-allocator.patch.py)。
+
+### 当前限制：guest 侧 apiVersion 只有 1.1
+
+venus 报 `1.1.177`，这是 **guest mesa 25.2.8 的 virtio ICD 上报值**，不是 Mali 的能力上限（宿主 PanVK 实测 1.4 / 41-41 全通过）。
+
+要让 DXVK 能用，guest 侧需要报 **1.3 + `VK_KHR_maintenance5`**。这是 B3 之前必须先解决的前置条件。
 
 ---
 

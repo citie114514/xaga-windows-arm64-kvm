@@ -5,7 +5,24 @@ xaga（MT6895 / Mali-G610 MC6 / Android 15）上的两条**互不通用**的 GPU
 | 路线 | guest | 渲染进程模型 | 宿主 GPU 后端 | 状态 |
 |---|---|---|---|---|
 | **A · vmvga** | x86 Win7 / Vista | QEMU 进程内 `dlopen` DXVK → Vulkan | PanVK（bionic） | G1 闸门 ✅ / QEMU+DXVK 待编 |
-| **B · Venus** | ARM64 Win11 / Linux | guest DXVK → venus ICD ↔ socket ↔ 宿主 render server | PanVK（bionic） | G1 闸门 ✅ / B2 待验 |
+| **B · Venus** | ARM64 Win11 / Linux | guest DXVK → venus ICD ↔ socket ↔ 宿主 render server | PanVK（bionic） | **B2 ✅ 已打通** / B3 待验 |
+
+## B2 闸门：已通过（2026-12-07 实测）
+
+guest venus ICD → vtest socket → 宿主 bionic virglrenderer → PanVK → Mali-G610，全链路跑通：
+
+```
+deviceName = Virtio-GPU Venus (Mali-G610 MC6)
+driverID   = DRIVER_ID_MESA_VENUS
+vkcube     = Selected GPU 0: Virtio-GPU Venus (Mali-G610 MC6)
+```
+
+完整记录见 [`scripts/probe-report-2026-12-07-venus.json`](scripts/probe-report-2026-12-07-venus.json)。
+编译宿主侧的七个坑与 AHB 补丁要点见 [`docs/10`](../docs/10-kvm-arm64-venus.md) 第 2.5 节。
+
+**当前限制**：guest 侧 apiVersion 只报 1.1.177（guest mesa 25.2.8 的 virtio ICD 上限，不是 Mali 能力上限）。要让 DXVK 可用需报 1.3 + `VK_KHR_maintenance5`。
+
+---
 
 ## G1 闸门：已通过（2026-12-06 实测）
 
