@@ -20,3 +20,12 @@ kvm-work
 
 tools-src/
 dist/
+
+# GPU 子系统：驱动 .so 体积大且可从上游重新下载，不入库
+gpu/releases/*.so
+gpu/releases/*.apk
+gpu/releases/*.zip
+gpu/releases/latest.json
+gpu/build-out/
+# 但保留校验清单
+!gpu/releases/SHA256SUMS

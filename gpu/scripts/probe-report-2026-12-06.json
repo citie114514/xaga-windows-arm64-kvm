@@ -1,0 +1,57 @@
+{
+  "generated": "2026-12-06T15:05:00Z",
+  "device": "xagapro",
+  "model": "22041216UC",
+  "android": "15",
+  "platform": "mt6895",
+  "kernel": "5.10.247-android12-9-Pandora-26w08d",
+  "abi": "arm64-v8a",
+
+  "gles": "ARM, Mali-G610 MC6, OpenGL ES 3.2 v1.r32p1-01eac0.54329dee8f160f288c574caaf67bbe3f",
+  "mali_gpuinfo": "Mali-G610 6 cores r0p0 0xA867",
+  "kbase": "yes",
+  "panthor": "no",
+
+  "vendor_icd": "/vendor/lib64/hw/mt6895/vulkan.mali.so",
+  "panvk_lib": "libvulkan_panfrost-android-aarch64.so",
+  "panvk_sha256": "62c2b3f98ca987d5ab50b6f01e2d2c1c5b3ee995fe93666aa5da9415f65c3348",
+  "panvk_libc": "bionic",
+  "panvk_driver": "Mesa 26.3.0-devel (git-795ca7ff3e, p0175, 2026-10-31)",
+  "panvk_release": "panvk-kbase-v26.3.1",
+
+  "panprobe_apk_sha256": "104801b565fd60fff3297e4698191124f61eb765f2d5c8965b7d78446e95bc73",
+  "panprobe_version": "1.3.2",
+  "panprobe_result": "pass=41 fail=0 skip=0",
+
+  "kbase_log": {
+    "csf_driver": true,
+    "uapi_version": "1.18",
+    "page_size": 4096,
+    "queue_group_create_layout": 32,
+    "tiler_heap_init_layout": 16,
+    "mem_alloc_path": "ALLOC (ALLOC_EX 不支持，已兜底)",
+    "coherency_mode": "31 (none)",
+    "gpu_io_coherent": false,
+    "dma_heap": "/dev/dma_heap/system-uncached"
+  },
+
+  "panvk_log": {
+    "gpu_id": "0xa8670000",
+    "variant": 0,
+    "arch": "v10",
+    "model": "Mali-G610",
+    "texture_features": "0xc1fe039e",
+    "bc_emulation": "on, lowmem",
+    "device_tls": "2048 B/thread x 2048 threads x 21 core IDs = 84 MiB VA, 24 MiB backed",
+    "gpu_prerast_draw_arena": "64 MiB"
+  },
+
+  "verdict": "panvk_ready",
+  "notes": [
+    "G1 闸门通过：PanVK 在 MT6895 / Mali-G610 v10 上 41/41 全通过",
+    "panvk-kbase-android 的 README 把 G610 标为 'Untested here'，本次实测填补该空白，可回报上游",
+    "KBASE_IOCTL_MEM_ALLOC_EX 在 kernel 5.10.247-Pandora 上不支持，退回 ALLOC；功能正常但拿不到 ALLOC_EX 的优化",
+    "coherency mode 31 (none)：GPU 非 IO 一致，路线 B 的 vtest coherency patch 大概率必打",
+    "本报告未覆盖：厂商 Mali 驱动的 apiVersion/扩展清单（设备上无 vulkaninfo，需另找探针）"
+  ]
+}

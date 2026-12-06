@@ -369,6 +369,9 @@ adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
 | [scripts/write-boot-manual.ps1](scripts/write-boot-manual.ps1) | **绕开 `bcdboot` 手工写 UEFI 引导**（宿主开了 Secure Boot 时，`bcdboot` 会因缺 `EFI_EX` 而失败 —— 见 [docs/05](docs/05-gotchas.md) 第 12 条）|
 | [scripts/flash-vendor-boot.ps1](scripts/flash-vendor-boot.ps1) | **一键刷 vendor_boot 软编回退补丁**：KVM 与录屏/串流共存（自动备份+基座匹配+回读校验）|
 | [scripts/phone/](scripts/phone/) | **手机端脚本**：`boot-win.sh` 启动 / `stop-vm.sh` 停止 / `restore-disk.sh` 恢复磁盘 / `qemu-wrapper.sh` 让 DroidVM 应用自己也能跑 |
+| [gpu/](gpu/) | **GPU 加速子系统**：两条独立路线的总览、ICD、补丁清单、探测脚本（[README](gpu/README.md)）|
+| [docs/09-tcg-x64-vmvga.md](docs/09-tcg-x64-vmvga.md) | **路线 A：x86 + vmvga**（宿主侧 DXVK，配 TCG）。含 G1 闸门实测记录 |
+| [docs/10-kvm-arm64-venus.md](docs/10-kvm-arm64-venus.md) | **路线 B：ARM64 + Venus/PanVK**（B1 2D / B2 Linux vkcube / B3 Windows 3D）|
 
 ---
 
@@ -399,9 +402,26 @@ adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
 > 细节见 [scripts/phone/README.md](scripts/phone/README.md)。
 
 **Q: Windows 有没有 GPU 加速？**
-> **没有，这是硬限制。** virtio-win 的 `viogpudo` 只是显示驱动，**没有 3D 能力**；
-> Windows 也没有 virgl 驱动（那是 Linux 才有的）。所以 Windows 这台永远是软件渲染。
-> 想看 GPU 加速的虚拟机，得走 [主线 Linux 路线](docs/06-mainline.md) + Linux 客机。
+> **分三档看，不要混成一件事** ✗：
+>
+> **① 2D 显示加速 —— 已支持** ✓
+> `-device virtio-gpu-pci` + virtio-win 的 `viogpudo`（WDDM display-only）。能改分辨率、桌面不花屏。
+> 但 `viogpudo` **没有 3D 能力**，Win11 的 DWM 会自动退到 **WARP**（微软软件光栅化）——
+> 桌面合成 / Office / 浏览器 / 视频完全够用，卡的是游戏和重度 3D。
+>
+> **② ARM64 的 3D 硬件加速 —— 分阶段推进中** ⚠️
+> 走 `virtio-gpu` + **Venus** + 宿主 **PanVK** 的路线，**不是** virgl（那是 Linux 客机的路径）。
+> 关键前提已实测通过：PanVK 在本机（Mali-G610 v10）上 **41/41 全通过**
+> （`kbase: CSF driver, uAPI version 1.18`、`queue_group_create layout=32`）。
+> 剩下的拼图是 `viogpu3d`（WDDM-on-Venus，上游仍是 draft）。
+> 详见 [docs/10-kvm-arm64-venus.md](docs/10-kvm-arm64-venus.md) 与 [gpu/](gpu/)。
+>
+> **③ x86 Windows 的 3D 加速 —— 另一条独立路线** ⚠️
+> 用 **vmvga**（QEMU 宿主侧跑 DXVK）+ **TCG**，只适用于 Win7 / Vista / XP 这类 x86 客机。
+> 它和 KVM + ARM64 完全不通用（VMware 没有 ARM64 版 SVGA3D 驱动）。
+> 详见 [docs/09-tcg-x64-vmvga.md](docs/09-tcg-x64-vmvga.md)。
+>
+> **Linux 客机的 GPU 加速**仍是 [主线 Linux 路线](docs/06-mainline.md) 的领域，那是第三件事。
 
 **Q: 卡顿怎么办？**
 > 主要看**显示路径**。加 `-vnc ...,lossy=on` 能把每帧数据量从 3.0 MB 降到 **0.36 MB（1/8.3）**。

@@ -1,0 +1,157 @@
+# 路线 B：KVM ARM64 + virtio-gpu / Venus
+
+> **状态**：B1（2D 显示）可立即交付；B2（Linux guest vkcube）待验证；B3（Windows 3D）为实验性。
+> **适用 guest**：Windows 11 ARM64（B1/B3）、Linux ARM64（B2）。
+> **前置**：需要 `/dev/kvm`，即已刷 NoGZ tee 补丁（见 `docs/01`）。
+
+---
+
+## 1. 为什么这条路线与 vmvga 不通用
+
+| | 路线 A（vmvga） | 路线 B（Venus） |
+|---|---|---|
+| guest 架构 | x86（Win7/Vista） | ARM64（Win11 / Linux） |
+| DXVK 跑在哪 | **宿主** QEMU 进程内 | **guest** 内 |
+| 需要 dma-buf 导出吗 | **不需要** | **需要**（PanVK 支持，厂商 Mali 不支持） |
+| 3D 驱动 | VMware SVGA3D（无 ARM64 版） | viogpu3d（WDDM on Venus，draft） |
+| CPU 开销 | TCG 翻译，重 | KVM 原生，轻 |
+
+**关键**：Venus 路线里 DXVK 跑在 guest 内，KVM 下 guest 是原生 CPU 速度，DXVK 转译开销可接受。这也是为什么「vmvga 配 TCG、Venus 配 KVM」这个搭配是自洽的。
+
+---
+
+## 2. 三档交付
+
+### B1 · 2D 显示（确定收益，今天可交付）
+
+用 `viogpudo`（utmapp/viogpu-wddm，成熟的 WDDM display-only 驱动）+ QEMU 的 `virtio-gpu-pci`。
+
+**DWM 会退到 WARP**（微软软件光栅化）。桌面合成、Office、浏览器、视频完全够用，卡的是游戏和重度 3D。
+
+这一档同时修正 README 里那句「Windows 没有 GPU 加速，这是硬限制」——准确说法是「2D 显示加速已支持，3D 硬件加速分阶段推进」。
+
+**验收**：
+- 设备管理器识别 virtio GPU
+- 分辨率可动态调整
+- 桌面不黑屏
+- `dxdiag` 显示 D3D 由 WARP 提供
+
+**改动**：`scripts/phone/boot-win.sh` 的显示设备已经包含 `-device virtio-gpu-pci,...,edid=on`，B1 基本就绪，只差 guest 侧装驱动。
+
+---
+
+### B2 · Linux guest vkcube（关键闸门）
+
+**先做这一档，比 Windows 侧便宜十倍。** 这一关过不了，B3 一行都不用写。
+
+#### 链路
+
+```
+Linux ARM64 guest
+   ↓ Vulkan 调用
+venus ICD（guest 侧，glibc：libvulkan_virtio.so）
+   ↓ vtest socket
+virgl_render_server（宿主侧，bionic）
+   ↓ dlopen
+PanVK（bionic，/dev/mali0）→ Mali-G610
+```
+
+#### 宿主侧准备
+
+```bash
+meson setup build-android \
+  --cross-file ndk-aarch64.ini \
+  -Dvenus=true -Dvulkan-dload=true -Drender-server-worker=thread
+```
+
+必须应用三份 patch（`gpu/patches/`）：
+
+| patch | 解决什么 | 不打的后果 |
+|---|---|---|
+| AHB 分配器 | Android 无 `/dev/dri`，minigbm 不存在 → 用 `AHardwareBuffer` + `VkImportMemoryFdInfoKHR{DMA_BUF_BIT_EXT}` 自分配 | `vkr: minigbm_allocation is not enabled` → FORTIFY abort |
+| `vkr_device_destroy` mutex 顺序 | 上游真 bug：先销毁 mutex 再清理对象，bionic FORTIFY 下必崩 | `pthread_mutex_lock called on a destroyed mutex` |
+| vtest coherency | `vtest_bo_flush/invalidate` 是 no-op，guest CPU 的 cached 写没写回 dma-buf | 帧撕裂 / 几何体丢帧 |
+
+第三份 patch 的细节（Haven R7 实测）：在每次 vtest submit 前，对映射的 host-visible BO 范围做 `dc cvac`（clean to Point of Coherency）。效果：jellyfish 从 5/24 帧有内容变成 24/24。
+
+#### guest 侧环境变量
+
+```bash
+VN_DEBUG=vtest
+VN_PERF=no_fence_feedback      # 修 fence hang，确定性有效
+MESA_VK_WSI_DEBUG=sw           # 强制 wl_shm CPU-copy present
+VTEST_SOCKET_NAME=/path/to/sock
+VK_DRIVER_FILES=.../virtio_icd.json
+```
+
+#### 验收
+
+```bash
+# guest 内
+vulkaninfo | grep -E 'deviceName|apiVersion|driverName'
+# 期望：Virtio-GPU Venus (Mali-G610) / apiVersion 1.4 / DRIVER_ID_MESA_VENUS
+
+vkcube
+# 期望：出图
+```
+
+#### 失败判据
+
+| 现象 | 原因 | 对策 |
+|---|---|---|
+| `minigbm_allocation is not enabled` | AHB patch 没生效 | 确认 `ENABLE_AHB_ALLOCATION` 编进去了 |
+| `stuck in fence wait` | fence feedback 优化不可靠 | 设 `VN_PERF=no_fence_feedback` |
+| 帧撕裂 / 条纹 | dma_heap 选错 | 区分 `system` 与 `system-uncached`；不一致的类型不能混用 |
+| `pthread_mutex_lock called on a destroyed mutex` | mutex patch 没打 | 打 patch 2 |
+| 几何体丢帧（~2/3 帧空） | vtest coherency | 打 patch 3 |
+
+---
+
+### B3 · Windows ARM64 3D（实验，允许失败）
+
+用 `viogpu3d`（virtio-win PR #1753，**draft，+13481 行 / 47 文件，2026-12-03 才开**）。
+
+- 需测试签名：`bcdedit /set testsigning on`
+- 三层翻译栈叠加：DXVK(guest) → Venus(guest ICD) → PanVK(host)
+- **目标只能是「能显示、轻量 D3D 能跑」，不承诺游戏性能**
+
+**降级预案**：若 `viogpu3d` 不可用，Windows 侧维持 B1（WARP），把 B2 的成果用于 Linux guest 的 GPU 加速——这对 xaga 主线 Linux 社区同样是硬通货。
+
+---
+
+## 3. G1 闸门实测（已通过）
+
+PanVK 在 xaga 上 41/41 全部通过，详见 `docs/09` 第 3 节。宿主侧 renderer 的可用性已经确认。
+
+---
+
+## 4. 与 NoGZ 的关系
+
+**GPU 加速与 KVM 正交**：
+
+- NoGZ 只影响 **EL2 归属**与**硬件编解码**（VCP 握手依赖安全世界链），已由 `docs/07` 的 vendor_boot 软编补丁解决
+- GPU 走的是 **mali_kbase 用户态驱动**，与 EL2 无关
+- 所以「刷了 NoGZ 导致硬编失效」和「GPU 能不能用」是两件事，不要算在一起
+
+---
+
+## 5. 已知平台限制
+
+| 限制 | 说明 |
+|---|---|
+| 无 `EGL_EXT_image_dma_buf_import` | 零拷贝 AHB 呈现不可行，只能 `wl_shm` CPU 拷贝 / VNC |
+| 厂商 Mali 不能导出 dma-buf | 所以宿主 renderer 必须用 PanVK，不能用厂商驱动 |
+| 内存 | 会话中可能只剩 1–2 GB；BC 纹理解码膨胀 4–8 倍。8GB 版勉强，6GB 版不建议 3D |
+| SELinux | `/dev/dma_heap/*` 与 `/dev/mali0` 对 app uid 可能受限；`virgl_render_server` 需由有权限的进程启动 |
+
+---
+
+## 6. 参考实现（可抄的完整工程记录）
+
+| 项目 | 价值 |
+|---|---|
+| [DroidHost `mali-venus.md`](https://github.com/linuszz/DroidHost/blob/main/docs/development/mali-venus.md) | Mali + Venus 全链路 + 14 条失败史 + 兼容层代码 |
+| [Haven `gpu-acceleration.md`](https://glasshaven.github.io/Haven/gpu-acceleration.html) | R1–R8 逐层根因分析，vtest coherency 的完整推导 |
+| [panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android) | PanVK on kbase，v6–v14 |
+| [utmapp/viogpu-wddm](https://github.com/utmapp/viogpu-wddm) | 成熟 WDDM display-only 驱动 |
+| [viogpu3d PR #1753](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1753) | WDDM 2.0 on Venus（draft） |

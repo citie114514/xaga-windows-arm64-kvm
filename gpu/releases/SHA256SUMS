@@ -1,0 +1,18 @@
+# GPU 子系统上游件校验清单
+# 校验: python -c "import hashlib;print(hashlib.sha256(open('FILE','rb').read()).hexdigest())"
+#
+# 全部来自公开 release，可随时重新下载。不随仓库分发二进制。
+
+# PanVK on kbase —— Android(bionic) 版，路线 A/B 的宿主 renderer
+# https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/panvk-kbase-v26.3.1
+62c2b3f98ca987d5ab50b6f01e2d2c1c5b3ee995fe93666aa5da9415f65c3348  libvulkan_panfrost-android-aarch64.so
+
+# PanVK glibc 版（仅容器内可用，本机实测 DroidDeck 的两份都是这个）
+063bcf0cacd6605458f01530e7fc4f4de43cda7d7a995d9518e1a6e38f5d0db6  libvulkan_panfrost-glibc-aarch64.so
+
+# ICD 描述（官方）
+1c27f9363261d7080491b4c72ade8805f3f22ab6932123256515d2cf76580ff2  panfrost_icd.aarch64.json
+
+# PanProbe —— 41 项 Vulkan 一致性测试，用于 G1 闸门
+# https://github.com/zenithblue-oss/panprobe/releases/tag/panprobe-v1.3.2
+104801b565fd60fff3297e4698191124f61eb765f2d5c8965b7d78446e95bc73  PanProbe-v1.3.2.apk
