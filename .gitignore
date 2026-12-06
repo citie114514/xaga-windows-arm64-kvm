@@ -22,10 +22,18 @@ tools-src/
 dist/
 
 # GPU 子系统：驱动 .so 体积大且可从上游重新下载，不入库
+gpu/releases/**/*.so
+gpu/releases/**/*.apk
+gpu/releases/**/*.zip
 gpu/releases/*.so
 gpu/releases/*.apk
 gpu/releases/*.zip
 gpu/releases/latest.json
+# 构建产物与测试二进制（可从脚本重编）
+gpu/releases/venus-android/
+gpu/releases/kvmtest
+gpu/releases/panvk.so
+gpu/releases/PanProbe-*.apk
 gpu/build-out/
 # 但保留校验清单
 !gpu/releases/SHA256SUMS
