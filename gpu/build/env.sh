@@ -13,6 +13,8 @@ set -u
 # 优先级: 环境变量 NDK_ROOT > 常见安装位置
 if [ -z "${NDK_ROOT:-}" ]; then
     for c in \
+        /d/android-ndk-r* \
+        /c/android-ndk-r* \
         "$HOME/AppData/Local/Android/Sdk/ndk"/* \
         /c/Android/Sdk/ndk/* \
         /d/Android/Sdk/ndk/* \
@@ -24,7 +26,7 @@ fi
 if [ -z "${NDK_ROOT:-}" ] || [ ! -d "${NDK_ROOT:-}" ]; then
     echo "❌ 找不到 NDK。请设置 NDK_ROOT 或安装 Android NDK r26+：" >&2
     echo "     export NDK_ROOT=/path/to/android-ndk-r27" >&2
-    return 1 2>/dev/null || exit 1
+    if [ "${BASH_SOURCE[0]:-$0}" != "$0" ]; then return 1; else exit 1; fi
 fi
 export NDK_ROOT
 echo "NDK_ROOT = $NDK_ROOT"
@@ -42,7 +44,7 @@ esac
 export TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/$HOST_TAG"
 if [ ! -d "$TOOLCHAIN" ]; then
     echo "❌ 工具链不存在: $TOOLCHAIN" >&2
-    return 1 2>/dev/null || exit 1
+    if [ "${BASH_SOURCE[0]:-$0}" != "$0" ]; then return 1; else exit 1; fi
 fi
 export PATH="$TOOLCHAIN/bin:$PATH"
 

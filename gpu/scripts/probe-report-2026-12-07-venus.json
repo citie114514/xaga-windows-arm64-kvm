@@ -1,0 +1,94 @@
+{
+  "generated": "2026-12-06T18:45:00Z",
+  "gate": "B2",
+  "device": "xagapro",
+  "model": "22041216UC",
+  "android": "15",
+  "platform": "mt6895",
+  "kernel": "5.10.247-android12-9-Pandora-26w08d",
+
+  "verdict": "B2_PASS",
+  "summary": "guest venus ICD → vtest socket → 宿主 bionic virglrenderer → PanVK → Mali-G610 全链路打通",
+
+  "host_renderer": {
+    "component": "virglrenderer 1.3.0 (bionic, AArch64)",
+    "built_from": "gitlab.freedesktop.org/virgl/virglrenderer tag virglrenderer-1.3.0",
+    "configure": "-Dvenus=true -Dvulkan-dload=true -Drender-server-worker=thread -Dplatforms=egl --prefix=/data/local/tmp/venus --libexecdir=libexec",
+    "libc": "bionic",
+    "arch": "AArch64",
+    "processes": ["virgl_test_server", "virgl_render_server"]
+  },
+
+  "guest_client": {
+    "rootfs": "/data/data/io.github.ccch1mneyyy.dsh_app/files/runtime/rootfs",
+    "distro": "Ubuntu 24.04.5 LTS",
+    "icd": "/usr/share/vulkan/icd.d/virtio_icd.json",
+    "libvulkan_virtio": "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
+    "mesa_version": "25.2.8-0ubuntu0.24.04.4"
+  },
+
+  "handshake_log": [
+    "MESA-VIRTIO: debug: connected to renderer",
+    "MESA-VIRTIO: debug: wire format version 1",
+    "MESA-VIRTIO: debug: vk xml version 1.4.307",
+    "MESA-VIRTIO: debug: VK_EXT_command_serialization spec version 1",
+    "MESA-VIRTIO: debug: VK_MESA_venus_protocol spec version 3"
+  ],
+
+  "vulkaninfo": {
+    "apiVersion": "1.1.177",
+    "driverVersion": "25.2.8",
+    "vendorID": "0x13b5",
+    "deviceID": "0xa8670000",
+    "deviceName": "Virtio-GPU Venus (Mali-G610 MC6)",
+    "driverID": "DRIVER_ID_MESA_VENUS",
+    "driverName": "venus",
+    "conformanceVersion": "1.4.0.0"
+  },
+
+  "vkcube": {
+    "selected": "Selected GPU 0: Virtio-GPU Venus (Mali-G610 MC6), type: IntegratedGpu",
+    "rendered": true
+  },
+
+  "problems_solved": [
+    {
+      "problem": "epoxy 是硬依赖，Android 交叉编译缺它",
+      "solution": "自己交叉编译 libepoxy 1.5.10（-Dglx=no -Degl=yes），提供 pkg-config"
+    },
+    {
+      "problem": "meson 交叉文件双引号被拒",
+      "solution": "必须用单引号"
+    },
+    {
+      "problem": "sys_root 导致 pkg-config 返回路径被二次加前缀（.../sysroot/home/citie/...）",
+      "solution": "去掉 sys_root，改用 pkg_config_libdir"
+    },
+    {
+      "problem": "mesa 的 DETECT_OS_ANDROID 分支要 log/log.h 与 cutils/properties.h，NDK 没有",
+      "solution": "写 shim 头 + property_get 桩（libcutils_shim.a）"
+    },
+    {
+      "problem": "venus 只通过 minigbm 分配可导出内存，Android 无 /dev/dri",
+      "solution": "patch 0001：AHB 分配器。用 AHardwareBuffer_allocate + AHardwareBuffer_getNativeHandle 拿 dma-buf fd，VkImportMemoryFdInfoKHR{DMA_BUF_BIT_EXT} 导回。注意 NDK 头没声明 getNativeHandle，但 libandroid.so 有符号，需手动声明 + 自带 native_handle 定义"
+    },
+    {
+      "problem": "virgl_test_server 按硬编码 /usr/local/libexec/virgl_render_server 启动子进程，Android /usr 只读",
+      "solution": "编译时改 prefix：--prefix=/data/local/tmp/venus --libexecdir=libexec，路径编进 config.h 的 RENDER_SERVER_EXEC_PATH"
+    },
+    {
+      "problem": "adb shell 退出时 nohup 进程被杀",
+      "solution": "用 setsid + </dev/null 彻底脱离会话"
+    },
+    {
+      "problem": "chroot 内看不到宿主 /data/local/tmp 的 socket",
+      "solution": "socket 建在 chroot 可见路径 $R/tmp/venus/vtest.sock"
+    }
+  ],
+
+  "notes": [
+    "venus 报 apiVersion 1.1.177 —— 这是 guest 侧 mesa 25.2.8 的 virtio ICD 上限，不是 Mali 的能力上限。宿主 PanVK 实测 41/41、apiVersion 1.4",
+    "conformanceVersion 1.4.0.0 说明协议层是 1.4 规格",
+    "下一步：要让 DXVK 可用，guest 侧需要能报 1.3 + maintenance5，可能需要在 guest 装更新的 mesa 或改 venus ICD 的 apiVersion 上报"
+  ]
+}
