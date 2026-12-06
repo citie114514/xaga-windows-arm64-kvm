@@ -37,3 +37,13 @@ gpu/releases/PanProbe-*.apk
 gpu/build-out/
 # 但保留校验清单
 !gpu/releases/SHA256SUMS
+
+# Mali 兼容层构建产物
+gpu/mali-compat/*.so
+gpu/releases/mali-compat/*.so
+# 测试用二进制（可重编）
+gpu/releases/layertest
+gpu/releases/layertest_glibc
+gpu/releases/lt2
+gpu/releases/lt_gnu
+gpu/releases/kvmtest

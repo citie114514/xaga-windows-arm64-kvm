@@ -6,7 +6,7 @@
   "android": "15",
   "platform": "mt6895",
   "kernel": "5.10.247-android12-9-Pandora-26w08d",
-  "verdict": "B2_PASS_with_known_blockers",
+  "verdict": "B2_PASS_compat_layer_working",
   "summary": "guest venus ICD → vtest socket → 宿主 bionic virglrenderer → PanVK → Mali-G610 全链路打通",
   "host_renderer": {
     "component": "virglrenderer 1.3.0 (bionic, AArch64)",
@@ -114,5 +114,53 @@
       "VK_KHR_maintenance1/2/3"
     ],
     "conclusion": "这些是 Mali 硬件能力边界，不是软件配置问题。需要 Mali 兼容层（gpu/patches/mali-compat-layer/）在中间模拟，DroidHost 已在 G715 上逐项验证过可行性"
+  },
+  "mali_compat_layer": {
+    "source": "DroidHost tools/venus/layer（3972 行，7 个文件），Apache/MIT 混合，保留原作者署名",
+    "port": "改名为 VK_LAYER_XAGA_mali_compat，默认开启（上游靠 WINEPREFIX 判断，我们场景是 venus guest 不经过 Wine）",
+    "built": {
+      "bionic": "libVkLayer_xaga_mali_compat.so 108KB —— 给 Android 宿主侧用",
+      "glibc": "libVkLayer_xaga_mali_compat_glibc.so 145KB —— 给 guest 用（实际生效的是这个）"
+    },
+    "critical_finding": "兼容层必须编成 glibc 版。bionic 版依赖 libdl.so，guest 是 glibc 只有 libdl.so.2，加载器报 'libdl.so: cannot open shared object file' 后直接跳过该层，且不报错到应用层",
+    "result": {
+      "fillModeNonSolid": "false -> true",
+      "multiViewport": "false -> true",
+      "dualSrcBlend": "false -> true",
+      "textureCompressionBC": "false -> true",
+      "shaderClipDistance": "false -> true",
+      "shaderCullDistance": "false -> true",
+      "VK_EXT_robustness2": "MISSING -> present",
+      "VK_KHR_maintenance5": "仍 MISSING（层不处理这个）"
+    }
+  },
+  "dxvk_version_matrix": {
+    "note": "查 DXVK 官方 wiki 得到的准确要求",
+    "DXVK_3x": {
+      "requires": [
+        "Vulkan 1.4",
+        "VK_EXT_depth_clip_enable",
+        "VK_KHR_maintenance5",
+        "VK_KHR_maintenance6",
+        "VK_KHR_load_store_op_none",
+        "VK_EXT_robustness2",
+        "VK_EXT_transform_feedback"
+      ],
+      "verdict": "不可用 —— 缺 maintenance5/6、load_store_op_none、transform_feedback"
+    },
+    "DXVK_2_7": {
+      "requires": [
+        "Vulkan 1.3",
+        "VK_KHR_maintenance5"
+      ],
+      "verdict": "不可用 —— maintenance5 缺失且层不模拟"
+    },
+    "DXVK_1_10_3": {
+      "requires": [
+        "Vulkan 1.1"
+      ],
+      "verdict": "可用 —— 兼容层补齐的 6 个 core feature + robustness2 已覆盖它的要求"
+    },
+    "conclusion": "在 xaga + venus 上，DXVK 1.10.3 是当前唯一可跑的版本。要上 2.7+ 必须给兼容层加 maintenance5 的模拟，或升 Mali 驱动到 r54p1"
   }
 }
