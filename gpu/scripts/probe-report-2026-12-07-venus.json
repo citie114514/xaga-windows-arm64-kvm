@@ -6,19 +6,19 @@
   "android": "15",
   "platform": "mt6895",
   "kernel": "5.10.247-android12-9-Pandora-26w08d",
-
-  "verdict": "B2_PASS",
+  "verdict": "B2_PASS_with_known_blockers",
   "summary": "guest venus ICD → vtest socket → 宿主 bionic virglrenderer → PanVK → Mali-G610 全链路打通",
-
   "host_renderer": {
     "component": "virglrenderer 1.3.0 (bionic, AArch64)",
     "built_from": "gitlab.freedesktop.org/virgl/virglrenderer tag virglrenderer-1.3.0",
     "configure": "-Dvenus=true -Dvulkan-dload=true -Drender-server-worker=thread -Dplatforms=egl --prefix=/data/local/tmp/venus --libexecdir=libexec",
     "libc": "bionic",
     "arch": "AArch64",
-    "processes": ["virgl_test_server", "virgl_render_server"]
+    "processes": [
+      "virgl_test_server",
+      "virgl_render_server"
+    ]
   },
-
   "guest_client": {
     "rootfs": "/data/data/io.github.ccch1mneyyy.dsh_app/files/runtime/rootfs",
     "distro": "Ubuntu 24.04.5 LTS",
@@ -26,7 +26,6 @@
     "libvulkan_virtio": "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
     "mesa_version": "25.2.8-0ubuntu0.24.04.4"
   },
-
   "handshake_log": [
     "MESA-VIRTIO: debug: connected to renderer",
     "MESA-VIRTIO: debug: wire format version 1",
@@ -34,7 +33,6 @@
     "MESA-VIRTIO: debug: VK_EXT_command_serialization spec version 1",
     "MESA-VIRTIO: debug: VK_MESA_venus_protocol spec version 3"
   ],
-
   "vulkaninfo": {
     "apiVersion": "1.1.177",
     "driverVersion": "25.2.8",
@@ -45,12 +43,10 @@
     "driverName": "venus",
     "conformanceVersion": "1.4.0.0"
   },
-
   "vkcube": {
     "selected": "Selected GPU 0: Virtio-GPU Venus (Mali-G610 MC6), type: IntegratedGpu",
     "rendered": true
   },
-
   "problems_solved": [
     {
       "problem": "epoxy 是硬依赖，Android 交叉编译缺它",
@@ -85,10 +81,38 @@
       "solution": "socket 建在 chroot 可见路径 $R/tmp/venus/vtest.sock"
     }
   ],
-
   "notes": [
     "venus 报 apiVersion 1.1.177 —— 这是 guest 侧 mesa 25.2.8 的 virtio ICD 上限，不是 Mali 的能力上限。宿主 PanVK 实测 41/41、apiVersion 1.4",
     "conformanceVersion 1.4.0.0 说明协议层是 1.4 规格",
     "下一步：要让 DXVK 可用，guest 侧需要能报 1.3 + maintenance5，可能需要在 guest 装更新的 mesa 或改 venus ICD 的 apiVersion 上报"
-  ]
+  ],
+  "apiVersion_fix": {
+    "problem": "guest 侧 venus 只报 apiVersion 1.1.177，DXVK 需要 1.3+",
+    "root_cause": "mesa 的 vn_instance.h 里 VN_MAX_API_VERSION 按 ANDROID_STRICT + ANDROID_API_LEVEL 条件编译：ANDROID_API_LEVEL>=36 才给 1.4，>=33 给 1.3，否则 1.1。Ubuntu 24.04 的官方包 25.2.8 走的是最低分支",
+    "source": "src/virtio/vulkan/vn_instance.h:22-30",
+    "fix": "环境变量 MESA_VK_VERSION_OVERRIDE=1.4 —— vk_get_version_override() 在 vn_physical_device_sanitize_properties 里优先于整个 cap 逻辑",
+    "source2": "src/vulkan/util/vk_util.c:56-74",
+    "result": "apiVersion 1.1.177 -> 1.4.318",
+    "verified": true
+  },
+  "dxvk_blockers": {
+    "note": "apiVersion 修好后，DXVK 仍被这些硬件特性拦住（Mali-G610 r32p1 的实际能力）",
+    "missing_core_features": [
+      "fillModeNonSolid",
+      "multiViewport",
+      "dualSrcBlend",
+      "textureCompressionBC",
+      "shaderClipDistance",
+      "shaderCullDistance"
+    ],
+    "missing_extensions": [
+      "VK_KHR_maintenance5",
+      "VK_EXT_robustness2"
+    ],
+    "present_extensions": [
+      "VK_EXT_image_robustness",
+      "VK_KHR_maintenance1/2/3"
+    ],
+    "conclusion": "这些是 Mali 硬件能力边界，不是软件配置问题。需要 Mali 兼容层（gpu/patches/mali-compat-layer/）在中间模拟，DroidHost 已在 G715 上逐项验证过可行性"
+  }
 }

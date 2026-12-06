@@ -171,11 +171,58 @@ int fd = os_dupfd_cloexec(nh->data[0]);
 
 补丁是可重放的 Python 脚本：[`gpu/patches/0001-venus-ahb-allocator.patch.py`](../gpu/patches/0001-venus-ahb-allocator.patch.py)。
 
-### 当前限制：guest 侧 apiVersion 只有 1.1
+### apiVersion 1.1 已解决（一个环境变量）
 
-venus 报 `1.1.177`，这是 **guest mesa 25.2.8 的 virtio ICD 上报值**，不是 Mali 的能力上限（宿主 PanVK 实测 1.4 / 41-41 全通过）。
+初始测得 `apiVersion = 1.1.177`。根因在 mesa 源码：
 
-要让 DXVK 能用，guest 侧需要报 **1.3 + `VK_KHR_maintenance5`**。这是 B3 之前必须先解决的前置条件。
+```c
+/* src/virtio/vulkan/vn_instance.h:22-30 */
+#if !defined(ANDROID_STRICT) || ANDROID_API_LEVEL >= 36
+#define VN_MAX_API_VERSION VK_MAKE_VERSION(1, 4, VK_HEADER_VERSION)
+#elif ANDROID_API_LEVEL >= 33
+#define VN_MAX_API_VERSION VK_MAKE_VERSION(1, 3, VK_HEADER_VERSION)
+#else
+#define VN_MAX_API_VERSION VK_MAKE_VERSION(1, 1, VK_HEADER_VERSION)   /* ← Ubuntu 官方包走这支 */
+#endif
+```
+
+**解法**：`MESA_VK_VERSION_OVERRIDE=1.4`
+
+这个变量在 `vk_get_version_override()`（`src/vulkan/util/vk_util.c:56`）里被读取，而 `vn_physical_device_sanitize_properties()` 会让它**优先于整个 cap 逻辑**：
+
+```c
+const uint32_t version_override = vk_get_version_override();
+if (version_override) {
+   props->apiVersion = version_override;    /* 直接覆盖，不做 MIN3 */
+} else { /* ...原来的 cap... */ }
+```
+
+实测结果：`apiVersion 1.1.177 → 1.4.318`。**不需要重编 mesa，也不需要升 Mali 驱动。**
+
+### 但 DXVK 仍被硬件特性拦住
+
+apiVersion 修好后，DXVK 需要的核心特性在 Mali-G610 r32p1 上仍是 false：
+
+| 特性 / 扩展 | 状态 |
+|---|---|
+| `fillModeNonSolid` | ❌ false |
+| `multiViewport` | ❌ false |
+| `dualSrcBlend` | ❌ false |
+| `textureCompressionBC` | ❌ false |
+| `shaderClipDistance` | ❌ false |
+| `shaderCullDistance` | ❌ false |
+| `VK_KHR_maintenance5` | ❌ 缺失 |
+| `VK_EXT_robustness2` | ❌ 缺失 |
+| `VK_EXT_image_robustness` | ✅ 有 |
+| `VK_KHR_maintenance1/2/3` | ✅ 有 |
+
+这些是 **Mali 硬件能力边界**，不是配置问题。必须靠 [`gpu/patches/mali-compat-layer/`](../gpu/patches/mali-compat-layer/) 在中间模拟 —— DroidHost 已在 Mali-G715 上逐项验证过可行性（Silksong 35–52 fps）。
+
+### 另一条可能更短的路
+
+[BkaNeko/mali-r54-port](https://github.com/BkaNeko/mali-r54-port) 把 xaga 的 Mali 栈从 r32p1 升到 **r54p1**，记录里写着「Vulkan 驱动 1.3.305，特性声明已修正为 1.3」。r54p1 对 Vulkan 特性的支持比 r32p1 完整，可能直接消掉上表里的一部分缺失项。
+
+代价是要换内核模块 + 用户态库 + CSF 固件（三件必须版本严格配对），风险与工作量都远高于兼容层方案。**建议先做兼容层，把 r54p1 作为备选。**
 
 ---
 
