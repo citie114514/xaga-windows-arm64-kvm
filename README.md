@@ -370,6 +370,7 @@ adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
 | [scripts/flash-vendor-boot.ps1](scripts/flash-vendor-boot.ps1) | **一键刷 vendor_boot 软编回退补丁**：KVM 与录屏/串流共存（自动备份+基座匹配+回读校验）|
 | [scripts/phone/](scripts/phone/) | **手机端脚本**：`boot-win.sh` 启动 / `stop-vm.sh` 停止 / `restore-disk.sh` 恢复磁盘 / `qemu-wrapper.sh` 让 DroidVM 应用自己也能跑 |
 | [gpu/](gpu/) | **GPU 加速子系统**：两条独立路线的总览、ICD、补丁清单、探测脚本（[README](gpu/README.md)）|
+| [gpu/STATUS.md](gpu/STATUS.md) | **GPU 加速进度（诚实版）**：严格区分「已实测」与「待验证」，含与已有工作的边界说明 |
 | [docs/09-tcg-x64-vmvga.md](docs/09-tcg-x64-vmvga.md) | **路线 A：x86 + vmvga**（宿主侧 DXVK，配 TCG）。含 G1 闸门实测记录 |
 | [docs/10-kvm-arm64-venus.md](docs/10-kvm-arm64-venus.md) | **路线 B：ARM64 + Venus/PanVK**（B1 2D / B2 Linux vkcube / B3 Windows 3D）|
 
@@ -400,6 +401,11 @@ adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
 >
 > **所以本项目直接走命令行路线**，绕开这些：端口固定 5900、参数完全可控。
 > 细节见 [scripts/phone/README.md](scripts/phone/README.md)。
+
+> **📌 2026-12-07 更新：GPU 加速正在做，进度见 [gpu/STATUS.md](gpu/STATUS.md)**
+>
+> 已完成：PanVK 41/41 · venus 渲染链路 · Mali 兼容层 6 特性 · apiVersion 1.4 · QEMU 11.1.2 编到 Android（带 `venus=on`）
+> 待验证：KVM + venus 联合（需要一台有 KVM 的设备在线）
 
 **Q: Windows 有没有 GPU 加速？**
 > **分三档看，不要混成一件事** ✗：
