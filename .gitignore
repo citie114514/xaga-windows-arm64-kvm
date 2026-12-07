@@ -49,3 +49,5 @@ gpu/releases/lt_gnu
 gpu/releases/kvmtest
 gpu/releases/d3dtest.exe
 gpu/releases/dxvk*
+gpu/releases/vktest2
+gpu/releases/qemu-a64/
