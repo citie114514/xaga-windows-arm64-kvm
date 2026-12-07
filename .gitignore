@@ -47,3 +47,5 @@ gpu/releases/layertest_glibc
 gpu/releases/lt2
 gpu/releases/lt_gnu
 gpu/releases/kvmtest
+gpu/releases/d3dtest.exe
+gpu/releases/dxvk*
