@@ -1,0 +1,14 @@
+#cloud-config
+password: ubuntu
+chpasswd: { expire: False }
+ssh_pwauth: True
+disable_root: False
+
+ssh_authorized_keys:
+  - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBkOcAXUaSPCsK3/nAyO8oenhXvUY0DWe2AcsqhSFUlU citie@DESKTOP-20250628
+
+runcmd:
+  - [ sh, -c, "echo '=== BOOT DONE ===' > /dev/ttyS0" ]
+  - [ sh, -c, "ip -4 addr show > /dev/ttyS0 2>&1" ]
+  - [ sh, -c, "ls -l /dev/dri > /dev/ttyS0 2>&1 || echo 'no /dev/dri' > /dev/ttyS0" ]
+  - [ sh, -c, "echo '=== READY ===' > /dev/ttyS0" ]

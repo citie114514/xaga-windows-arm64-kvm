@@ -94,13 +94,64 @@ virglrenderer 的 `virgl_renderer_init(flags)` 里，`VIRGL_RENDERER_USE_EGL` �
 
 `-device virtio-gpu-pci`（不带 `-gl`）+ `-vnc`。这是纯 2D，**没有 GPU 加速**，但能跑。
 
+## ✅ 已解决：0002 补丁让 EGL 在 Android 上工作
+
+打 `patches/0002-qemu-android-egl.patch.py` 后，`egl: not available` 消失，
+`virtio-gpu-gl-pci,venus=on` 参数被正常接受。
+
+实测（2026-12-08，.236）：
+
+```
+$ QEMU_ANDROID_NO_SVE=1 ... -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M \
+    -display egl-headless,gl=on -accel tcg
+qemu-system-aarch64: terminating on signal 15 from pid ... (timeout)
+```
+
+无任何报错，稳定运行到 timeout。
+
+## 关键理解：virgl 是 lazy init，空 guest 不会触发
+
+这是容易误判的地方。查源码后确认：
+
+`hw/display/virtio-gpu-gl.c` 的 `virtio_gpu_gl_device_realize()` **只做 hostmem 映射**，
+真正的 `virgl_renderer_init()` 在 `hw/display/virtio-gpu-virgl.c:1529`，由
+`virtio_gpu_virgl_process_cmd()` 触发：
+
+```c
+switch (gl->renderer_state) {
+case RS_RESET: ...
+case RS_START:
+    if (virtio_gpu_virgl_init(g)) { ... }   /* ← 只有收到 guest 命令才走这里 */
+    gl->renderer_state = RS_INITED;
+    break;
+```
+
+**所以：guest 里没有装系统 / 没有 GPU 驱动时，virgl 永远不会初始化。**
+看到「QEMU 进程没加载 PanVK」是**正常现象**，不是配置错误。
+
+## 验证方法
+
+要确认整条链路，需要：
+1. 一个能启动的 ARM64 guest（Ubuntu cloud image 或 Windows ARM64）
+2. guest 里装 virtio-gpu 驱动
+3. guest 里跑 `vulkaninfo`，看是否报 `Virtio-GPU Venus (Mali-G610)`
+
+## 剩下的真实障碍
+
+| 障碍 | 状态 |
+|---|---|
+| Android EGL | ✅ 已解决（0002 补丁）|
+| QEMU 接受 venus 参数 | ✅ 已验证 |
+| TCG 下稳定运行 | ✅ 已验证 |
+| **KVM 下启动** | ❌ SVE 缺陷（见 FINDING-kvm-sve.md）|
+| **真实 guest 验证** | ⏳ 需要装一个 guest |
+
 ## 当前建议
 
-先做 ①：给 QEMU 加 Android EGL 分支。这是唯一能达成「KVM + GPU 加速」目标的路径。
-
-如果 Android 的 EGL 不支持 surfaceless，则退到 ④，并把 GPU 加速留给：
-- 路线 A（vmvga，QEMU 宿主侧 DXVK，不需要 QEMU 的 GL 后端）
-- 或者等上游 QEMU 支持 Android
+**用 TCG + 一个最小 ARM64 guest 验证 venus 端到端**。理由：
+- TCG 已验证稳定，绕开 KVM 的 SVE 问题
+- 能确认「QEMU → virglrenderer → venus → PanVK → Mali」是否真的通
+- 这个结论与 KVM 无关，KVM 修好后直接复用
 
 ## 附：已确认可用的部分
 

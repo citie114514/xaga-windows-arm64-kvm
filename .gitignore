@@ -51,3 +51,4 @@ gpu/releases/d3dtest.exe
 gpu/releases/dxvk*
 gpu/releases/vktest2
 gpu/releases/qemu-a64/
+gpu/releases/*.out
