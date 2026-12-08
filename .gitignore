@@ -52,3 +52,19 @@ gpu/releases/dxvk*
 gpu/releases/vktest2
 gpu/releases/qemu-a64/
 gpu/releases/*.out
+
+# 大镜像与测试产物（不要进仓库，GitHub 有 100MB 单文件限制）
+gpu/releases/*.gz
+gpu/releases/*.xz
+gpu/releases/*.raw
+gpu/releases/*.img
+gpu/releases/initrd
+gpu/releases/vmlinuz
+gpu/releases/screen.ppm
+gpu/releases/screen.png
+gpu/releases/grow*
+gpu/releases/ubuntu-*
+gpu/releases/u2510*
+gpu/releases/virgl_render_server
+gpu/releases/vkt
+gpu/releases/egltest
