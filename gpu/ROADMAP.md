@@ -27,6 +27,17 @@
 厂商驱动是最优版本；不用为每个机型编 PanVK。
 Mesa 官方 venus 文档的已测试驱动列表里就有 "ARM Mali (Proprietary) r32p0 or later"。
 
+### 状态（2026-12-10）
+
+- ✅ **非 root 全链路已验证**：以 `shell`(uid=2000) 身份跑 QEMU，
+  guest 里 `vulkaninfo` 拿到 `Virtio-GPU Venus (Mali-G610 MC6)`，
+  `vendorID=0x13b5`，**没有设置 `VK_ICD_FILENAMES`**，不带任何自编驱动。
+  见 `FINDING-noroot-stock-mali.md`。
+- ⛔ **GPU 提交路径未通**：`vkCreateFence` / `vkQueueWaitIdle` 返回
+  `VK_ERROR_OUT_OF_HOST_MEMORY`，venus 的 proxy socket 会变成
+  `Bad file descriptor`。见 `FINDING-venus-blob-crash.md`。
+  这是当前唯一阻塞「真能跑 3D 应用」的问题。
+
 ---
 
 ## 第二目标（补充）：KVM + GPU 加速
@@ -35,7 +46,10 @@ Mesa 官方 venus 文档的已测试驱动列表里就有 "ARM Mali (Proprietary
 
 - 前提：设备有可用 KVM（MTK 上是少数机型，新机型是 GZ）
 - 收益：CPU 原生速度，而不是 TCG 模拟
-- 状态：**被 CCSIDR 补丁（0013）阻塞，待设备验证**
+- 状态：**✅ 已跑通（2026-12-10）** —— guest 启动 **7.2 秒**，venus 直通
+  Mali-G610 正常。见 `FINDING-kvm-works.md`。
+  补丁 0013 修的是 `KVM_REG_ARM_DEMUX`（CCSIDR）而不是 SVE，
+  纯 QEMU 侧改动，**不用刷内核**。
 
 这一目标**不阻塞第一目标**，两者共用同一套 GPU 代码：
 venus → virglrenderer → Mali 这段完全一样，只有 `-accel kvm` vs `-accel tcg` 的区别。

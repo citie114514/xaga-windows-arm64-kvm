@@ -148,6 +148,36 @@ adb shell su -c 'logcat -d | grep -E "vkr:|SIGSEGV"'
 
 ---
 
+## 一个让前面所有实验白跑的操作陷阱
+
+`/data/local/tmp/venus/` 是 **`drwxr-xr-x root root`**，而 `adb push`
+是以 **shell(2000)** 身份写的 —— 于是：
+
+```
+$ adb push virgl_render_server /data/local/tmp/venus/virgl_render_server
+virgl_render_server: 1 file pushed, 0 skipped. (2848576 bytes in 0.030s)   ← 报告成功
+$ adb shell su -c 'ls -la /data/local/tmp/venus/virgl_render_server'
+-rwxr-xr-x 1 root root 2848488 2026-12-09 01:31                              ← 还是旧文件！
+```
+
+**push 报成功但文件没变**，于是 0014/0017/0018 和 0011 的修正全部
+"没生效"，白排查了两轮。
+
+正确姿势 —— 先落到 shell 可写的位置，再用 root 搬：
+
+```bash
+adb push virgl_render_server /data/local/tmp/vrs_new
+adb shell su -c 'cp /data/local/tmp/vrs_new /data/local/tmp/venus/virgl_render_server
+                 chmod 755 /data/local/tmp/venus/virgl_render_server'
+# 必须核对 md5，不能只看 push 的 "1 file pushed"
+```
+
+同理，替换正在运行的二进制要先 kill 掉进程（否则 ETXTBSY）。
+`/data/local/tmp/qemu-a64/` 是 777 所以那边的 push 一直是对的 ——
+只有 `venus/` 这个 root 目录是坑。
+
+---
+
 ## 复现命令
 
 ```bash

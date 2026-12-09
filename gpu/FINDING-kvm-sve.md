@@ -1,6 +1,19 @@
-# 关键发现：MediaTek KVM 的 SVE 缺陷阻断 QEMU 启动
+# ⚠️ 已推翻：这不是 SVE 问题
 
-> 2026-12-08 实测。这是「KVM + GPU 加速」路线当前的真实卡点。
+> **2026-12-10 更正**：`6020000000110000` 是 **`KVM_REG_ARM_DEMUX`**
+> （`0x11` = `KVM_REG_ARM_DEMUX_ID_CCSIDR`），不是 `KVM_REG_ARM64_SVE`。
+> 真正原因是 big.LITTLE 上 `get_ccsidr()` 读的是当前物理核，与目标
+> vCPU 核的缓存参数不一致，KVM 因此返回 `-EINVAL`。
+>
+> 正确修法是补丁 **0013**（跳过 DEMUX 寄存器），纯 QEMU 侧改动，
+> 不用刷内核。实测 KVM 已跑通（启动 7.2 秒），见 `FINDING-kvm-works.md`。
+> 本文保留作为误判记录。
+
+---
+
+# （原判断，已推翻）MediaTek KVM 的「SVE 缺陷」阻断 QEMU 启动
+
+> 2026-12-08 实测。当时以为这是「KVM + GPU 加速」路线的真实卡点。
 
 ---
 
