@@ -183,6 +183,7 @@ Mesa 在提交失败时统一返回 `VK_ERROR_OUT_OF_HOST_MEMORY`，所以现象
 | `VN_DEBUG=vtest` | 去掉一样失败（这个变量本来也不该给 virtio-gpu 用） |
 | KVM vs TCG | 表现完全一致，与虚拟化层无关 |
 | 0014 mutex / 0015 fenceq / 0017 日志 / 0018 NO_AHB | 都不改变现象 |
+| `-Drender-server-worker=process`（每 context 独立子进程） | 一样失败，已改回 `thread` |
 
 ### 下一步该查哪里
 
