@@ -148,6 +148,56 @@ adb shell su -c 'logcat -d | grep -E "vkr:|SIGSEGV"'
 
 ---
 
+## 最新状态（2026-12-10 03:20）—— 卡在 venus ring 不派发
+
+修完下面几项之后，**blob 错误和 SIGSEGV 都消失了**：
+
+- `vkr: mem dma_buf_size ...` 不再出现（0011 的 `allow_zero` 修正 + AHB 保留）
+- `proxy: invalid reply for blob N` 不再出现
+- `virgl_render_server` 不再 SIGSEGV
+
+但 `vkCreateFence` 仍然返回 `-1`，而且**宿主的 `vkr_dispatch_vkCreateFence`
+根本没被调用**（0019 加的日志一次都没打印）。
+
+宿主侧唯一的痕迹是 context 销毁时：
+
+```
+D virgl_render_server: failed to send message: Bad file descriptor
+D virgl_render_server: failed to dispatch context op 2
+D virgl_render_server: vkr: destroying context 2 (fencetest) with a valid instance
+```
+
+### 这说明什么
+
+`vkCreateInstance` / `vkCreateDevice` 都成功 —— 说明 context 2 的 venus ring
+**一开始是通的**。但从某一步之后 guest 的 `vn_call_*` 就再也发不出去了，
+Mesa 在提交失败时统一返回 `VK_ERROR_OUT_OF_HOST_MEMORY`，所以现象是 OOM。
+
+也就是：**问题在 guest 侧的 venus ring 提交，不在宿主 venus 逻辑。**
+
+### 已经排除的因素
+
+| 试过的 | 结果 |
+|---|---|
+| `VN_PERF=no_fence_feedback` | 去掉一样失败，不是它 |
+| `VN_DEBUG=vtest` | 去掉一样失败（这个变量本来也不该给 virtio-gpu 用） |
+| KVM vs TCG | 表现完全一致，与虚拟化层无关 |
+| 0014 mutex / 0015 fenceq / 0017 日志 / 0018 NO_AHB | 都不改变现象 |
+
+### 下一步该查哪里
+
+1. `server/render_client.c:render_client_create_context()` —— 每个 context 用
+   `render_socket_pair()` 建一对 fd，`ctx_fd` 交给 worker 线程。
+   当前构建是 `-Drender-server-worker=thread`。
+   可以试 `meson configure -Drender-server-worker=process`，让每个 context
+   变成独立子进程，绕开线程间 fd 所有权问题。
+2. guest 侧 Mesa 的 `vn_ring` / `vn_call` 失败路径 —— 打开 `VN_DEBUG=init,result`
+   看是哪一次 `vn_call` 开始拿不到 reply。
+3. 对比：**只跑 `vulkaninfo` 完全正常**（它不申请任何 resource），
+   一旦 `vkAllocateMemory` 就坏 —— 说明坏点是第一个 blob/resource op。
+
+---
+
 ## 一个让前面所有实验白跑的操作陷阱
 
 `/data/local/tmp/venus/` 是 **`drwxr-xr-x root root`**，而 `adb push`

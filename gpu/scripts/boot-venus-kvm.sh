@@ -10,7 +10,7 @@ Q=$D/qemu-a64
 V=$D/vm
 LOG=$V/kvm.log
 
-# 非 root 不能杀 root 进程，调用前需手动清理
+for _p in $(pidof qemu-system-aarch64); do kill -9 $_p 2>/dev/null; done
 for _p in $(pidof virgl_render_server); do kill -9 $_p 2>/dev/null; done
 sleep 2
 rm -f "$LOG" $V/qkvm.log
@@ -20,8 +20,8 @@ cd $Q || exit 1
 # 关键：不导出 VK_ICD_FILENAMES，让 libvulkan 走系统默认 ICD（/vendor/lib64/hw/vulkan.mali.so）
 unset VK_ICD_FILENAMES
 export LD_LIBRARY_PATH=$Q:$D/venus
-export VN_DEBUG=vtest
-export VN_PERF=no_fence_feedback
+# VN_DEBUG=vtest 是 vtest 测试传输相关，virtio-gpu 路径不需要，先去掉观察
+# VN_PERF=no_fence_feedback 是给 vtest 用的，virtio-gpu 下先试默认（有 fence feedback）
 # 不需要文件系统 socket：QEMU 用 socketpair fork render server
 export RENDER_SERVER_EXEC_PATH=$D/venus/virgl_render_server
 export QEMU_VENUS_NO_VREND=1
