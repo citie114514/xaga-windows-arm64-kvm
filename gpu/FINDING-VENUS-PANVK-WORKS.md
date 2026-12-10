@@ -342,3 +342,56 @@ vkmark 走 KMS/DRM 不需要显示，所以后续测试以 vkmark 为主。
 | vkcube | ⏸ 需要窗口系统，guest 里没装 |
 
 **失败点已经从「完全打不通」推进到「第一条 draw 之前的资源分配」。**
+
+---
+
+## QEMU 两条资源创建路径都是 0 次调用
+
+给 `virgl_cmd_create_resource_3d` 和 `virgl_cmd_resource_create_blob`
+都加了 `fprintf(stderr, ...)` 入口日志，确认补丁在二进制里：
+
+```
+$ strings qemu-system-aarch64 | grep -c "RESOURCE_CREATE_3D"   -> 1
+$ strings qemu-system-aarch64 | grep -c "RESOURCE_CREATE_BLOB" -> 1
+```
+
+跑完 vkmark 之后：
+
+```
+$ grep -c "QEMU:" kvm-panvk.log
+0
+```
+
+**两条路径都是零次调用。**
+
+### 这说明什么
+
+render server 里明明看到 `create_resource res=11/12/13/14`，
+但 QEMU 的两个资源创建函数都没被调用 —— 所以那些资源**不是 guest 通过
+DRM 命令创建的**，而是 virglrenderer 在**创建 venus 上下文时内部创建的**
+（venus 的环形缓冲就是两块 SHM：135168 = 命令环，1048576 = 大缓冲）。
+
+也就是说：
+
+- venus 环形缓冲：宿主内部创建，正常工作
+- guest 真正要用的显存资源（res 15）：**guest 从来没请求 QEMU 创建**
+
+### 结论
+
+guest 的 Mesa 25.2.8 在这个配置下，`vkAllocateMemory` 时直接引用
+`resourceId=15`，但**既不通过 DRM ioctl 创建，也不通过 CS 命令创建**。
+它期待这个资源已经存在。
+
+这已经超出「接线问题」的范围，是 **guest Mesa 与宿主 virglrenderer 的
+协议行为不一致**。下一步要么：
+1. 换一个与 virglrenderer 1.3.0 匹配的 guest Mesa 版本
+2. 或者升级宿主 virglrenderer 到与 Mesa 25.2.8 匹配的版本
+3. 或者查 Mesa 的 venus 在什么条件下才会走 DRM blob 路径
+   （可能与 `vn_renderer_info::has_blob_id_0` / `VIRTGPU_PARAM_3D_FEATURES` 有关）
+
+### 这一轮的净收益
+
+- ✅ 确认 `VN_PERF=no_fence_feedback` 必需，加上它 vkmark 能进入 benchmark
+- ✅ 排除 QEMU 侧两个资源创建路径（都是 0 次调用）
+- ✅ 查明 res 11–14 是 venus 环形缓冲（宿主内部创建），不是 guest 请求的
+- ❌ 仍未跑出 vkmark 分数
