@@ -430,3 +430,36 @@ Created a window (1, 800x600, windowed)
 1. 换一个用普通 RGBA 纹理的 GL 应用交叉验证（区分是 S3TC 还是通用纹理问题）
 2. 用 `MESA_EXTENSION_OVERRIDE=-GL_EXT_texture_compression_s3tc` 让 neverball
    走未压缩纹理路径，看黑块是否消失 —— 这是最直接的判定
+
+---
+
+## S3TC 排除，症状指向扫描输出而不是纹理
+
+`MESA_EXTENSION_OVERRIDE=-GL_EXT_texture_compression_s3tc` 重测：
+
+- 黑块**没有消失**，但形态变了 —— 画面变成**横向条带交替**
+  （一条星场、一条纯黑，规则重复）
+
+如果是纹理格式问题，禁用 S3TC 后应该「要么好、要么换成另一套错」，
+而不是变成**规则的横向条带**。条带是典型的
+**扫描输出 / 回读（readback）分块或 stride 问题**特征。
+
+### 判断
+
+问题更可能出在 **QEMU virtio-gpu 的 GL → 显示表面回读路径**
+（只刷新了部分扫描行），而不是 Mali 或 Mesa 的纹理处理。
+
+佐证：`glmark2`（20+ 场景）、`glxgears`、自写的三角形/吞吐测试
+**全部渲染完整、颜色正确、无条带** —— 那些都是 800×600 以内、
+或者离屏 FBO。而 neverball 是 800×600 的**窗口 + 直接扫出到屏幕**，
+正好是回读路径。
+
+### 下一步（明确）
+
+1. 把 neverball 改成**离屏渲染 + 读回**（或 `glReadPixels` 保存一帧），
+   如果离屏完整、屏上有条带 → 直接坐实是扫描输出问题
+2. 检查 QEMU 侧 `virtio_gpu_virgl` 的 transfer/readback 对
+   800×600 这种尺寸的 stride 处理
+3. 对照：把 neverball 窗口改成 640×480 / 1024×768 看条带是否随尺寸变化
+
+**这条依然标「待验证」，不写成功。**
