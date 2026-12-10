@@ -27,7 +27,11 @@ export VIRGL_LOG_LEVEL=debug
 export VIRGL_LOG_FILE=$V/virgl.log
 export VKR_ALLOW_ZERO_SIZE_FD=1
 # 试 OPAQUE/AHB 路径：走 hostmem 窗口映射，绕开 dma_buf mmap 失败
-export VKR_PREFER_OPAQUE=1
+# 方案A（先试）：OPAQUE/AHB 走 hostmem 窗口映射
+# export VKR_PREFER_OPAQUE=1
+# 方案B：不用 AHB，强制 Mali 走真 dma_buf（可 mmap、lseek 有尺寸）
+export VKR_NO_AHB=1
+export VKR_FORCE_DMA_BUF_EXPORT=1
 
 setsid ./qemu-system-aarch64 \
   -accel tcg,thread=multi,split-wx=off,tb-size=256 \
