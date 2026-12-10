@@ -76,3 +76,83 @@ GPU0: name=Mali-G610 MC6  api=1.1.177  vendor=0x13b5 device=0xa8670000 type=1
 
 换成 PanVK 应该报 `Mesa` / 不同的 vendorID 和 apiVersion。
 **如果名字和 vendorID 没变，说明 ICD 没换成功。**
+
+---
+
+## 突破：PanVK 其实能用，只是装不进去
+
+用自己写的 `vkprobe`（纯 `dlopen` + 手写结构体）实测三组：
+
+| 做法 | 结果 |
+|---|---|
+| `dlopen(libvulkan.so)` 系统默认 | `api=1.1.177 vendor=0x13b5` ← 厂商 Mali |
+| `dlopen(libvulkan_panfrost.so)` + `vk_icdGetInstanceProcAddr` | **`api=1.4.363`** ← **PanVK！能用！** |
+| `unshare -m` + `mount --bind` PanVK → `/vendor/lib64/hw/vulkan.mali.so`，再 `dlopen(libvulkan.so)` | **`api=1.4.363`** ← 标准 loader 也能加载 PanVK |
+
+**结论：PanVK 在这台机器上完全可用（Vulkan 1.4.363，比厂商的 1.1.177 高得多），
+只是 Android loader 在 `ro.debuggable=0` 下不认 `VK_ICD_FILENAMES`。
+用 mount namespace + bind mount 可以只对单个进程替换驱动。**
+
+### 可用的做法（已写进 `scripts/render-server-panvk.sh`）
+
+```sh
+exec unshare -m /system/bin/sh -c '
+    mount --bind /data/local/tmp/venus/panvk/libvulkan_panfrost.so \
+                  /vendor/lib64/hw/vulkan.mali.so 2>/dev/null
+    exec /data/local/tmp/venus/virgl_render_server "$@"
+' sh "$@"
+```
+
+验证 namespace 生效：`ls -l /proc/<pid>/ns/mnt` 与自身不同即为独立命名空间。
+
+### 顺带查清的 ICD 接口细节
+
+PanVK 只导出三个符号：
+
+```
+vk_icdGetInstanceProcAddr
+vk_icdNegotiateLoaderICDInterfaceVersion
+vk_icdGetPhysicalDeviceProcAddr
+```
+
+**没有 `vkCreateInstance`**。直接 `dlsym` 拿不到，必须：
+
+1. `vk_icdNegotiateLoaderICDInterfaceVersion(&ver)`（传 5）
+2. `gipa(NULL, "vkCreateInstance")` ← 全局函数
+3. 创建实例后 `gipa(instance, "vkEnumeratePhysicalDevices")` ← **实例级函数必须带 instance 查**，传 NULL 会返回 NULL
+
+---
+
+## 但是：venus 目前根本枚举不出来（新的问题）
+
+把 render server 换成 PanVK 包装后，guest 里 `vulkaninfo` 仍然：
+
+```
+Failed to detect any valid GPUs
+vkEnumeratePhysicalDevices failed with ERROR_INITIALIZATION_FAILED
+```
+
+guest 内核报 `response 0x1203 (command 0x103)` —— `GET_CAPSET` 返回 UNSPEC。
+
+**A/B 对照：换回原版 render server（不用包装脚本）结果完全一样**
+→ 不是包装脚本的问题，是 venus capset 压根没被公布。
+
+QEMU 侧逻辑（`virtio-gpu-virgl.c:1628`）：
+
+```c
+if (virtio_gpu_venus_enabled(...)) {
+    virgl_renderer_get_cap_set(VIRTIO_GPU_CAPSET_VENUS, &capset_max_ver, &capset_max_size);
+    if (capset_max_size)
+        virtio_gpu_virgl_add_capset(capset_ids, VIRTIO_GPU_CAPSET_VENUS);
+}
+```
+
+`capset_max_size` 为 0 → 不公布 venus capset → guest 查不到 → UNSPEC。
+
+而 render server 二进制里 venus 确实编进去了（`strings` 442 处匹配），
+logcat 里却没有任何 venus 初始化日志。
+
+**这与项目文档记录的「venus 已打通、vkcube 跑过」的基线不一致，
+说明当前构建里 venus 初始化是坏的 —— 需要下一步排查。**
+最可疑的是 0025–0037 这批改动里某个影响了 venus 初始化路径
+（尤其 0030 在 `main()` 里加了 `ensure_std_fds()`）。

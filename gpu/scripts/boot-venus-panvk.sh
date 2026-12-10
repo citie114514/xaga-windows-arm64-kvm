@@ -23,7 +23,8 @@ export LD_LIBRARY_PATH=$Q:$D/venus
 # VN_DEBUG=vtest 是 vtest 测试传输相关，virtio-gpu 路径不需要，先去掉观察
 # VN_PERF=no_fence_feedback 是给 vtest 用的，virtio-gpu 下先试默认（有 fence feedback）
 # 不需要文件系统 socket：QEMU 用 socketpair fork render server
-export RENDER_SERVER_EXEC_PATH=$D/venus/virgl_render_server
+# 用包装脚本：在私有 mount namespace 里把 vendor Vulkan 换成 PanVK
+export RENDER_SERVER_EXEC_PATH=$D/venus/render-server-panvk.sh
 export QEMU_VENUS_NO_VREND=1
 export VIRGL_LOG_LEVEL=debug
 export VIRGL_LOG_FILE=$V/virgl-panvk.log

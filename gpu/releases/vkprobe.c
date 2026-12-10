@@ -40,26 +40,54 @@ typedef struct {
     unsigned char tail[2048];
 } VkPhysicalDeviceProperties;
 
-int main(void)
+int main(int argc, char **argv)
 {
-    void *lib = dlopen("libvulkan.so", RTLD_NOW);
+    /* 可选：直接 dlopen 某个 ICD 的 .so，绕过 Android loader */
+    const char *libpath = (argc > 1) ? argv[1] : "libvulkan.so";
+    void *lib = dlopen(libpath, RTLD_NOW);
     if (!lib) {
-        printf("dlopen libvulkan.so FAILED: %s\n", dlerror());
+        printf("dlopen %s FAILED: %s\n", libpath, dlerror());
         return 1;
     }
+    printf("loaded: %s\n", libpath);
 
-    VkResult (*pCreateInstance)(const VkInstanceCreateInfo *, const void *, VkInstance *) =
-        (VkResult (*)(const VkInstanceCreateInfo *, const void *, VkInstance *))
+    VkResult (*pCreateInstance)(const VkInstanceCreateInfo *, const void *, VkInstance *) = NULL;
+    VkResult (*pEnumDevices)(VkInstance, uint32_t *, VkPhysicalDevice *) = NULL;
+    void (*pGetProps)(VkPhysicalDevice, VkPhysicalDeviceProperties *) = NULL;
+
+    if (argc > 1) {
+        /* ICD 模式：PanVK 之类只导出 vk_icd* 接口，没有 vkCreateInstance */
+        typedef VkResult (*PFN_neg)(uint32_t *);
+        typedef void *(*PFN_gipa)(VkInstance, const char *);
+
+        PFN_neg neg = (PFN_neg)dlsym(lib, "vk_icdNegotiateLoaderICDInterfaceVersion");
+        PFN_gipa gipa = (PFN_gipa)dlsym(lib, "vk_icdGetInstanceProcAddr");
+        if (!gipa) {
+            printf("not an ICD either (no vk_icdGetInstanceProcAddr)\n");
+            return 1;
+        }
+        if (neg) {
+            uint32_t ver = 5;
+            VkResult nr = neg(&ver);
+            printf("vk_icdNegotiateLoaderICDInterfaceVersion -> %d (ver=%u)\n", (int)nr, ver);
+        }
+        pCreateInstance = (VkResult (*)(const VkInstanceCreateInfo *, const void *, VkInstance *))
+            gipa(NULL, "vkCreateInstance");
+        /* 实例级函数要等实例创建后用 gipa(instance, ...) 取 */
+        pEnumDevices = NULL;
+        pGetProps = NULL;
+        printf("ICD global procs: create=%p\n", (void *)pCreateInstance);
+    } else {
+        pCreateInstance = (VkResult (*)(const VkInstanceCreateInfo *, const void *, VkInstance *))
             dlsym(lib, "vkCreateInstance");
-    VkResult (*pEnumDevices)(VkInstance, uint32_t *, VkPhysicalDevice *) =
-        (VkResult (*)(VkInstance, uint32_t *, VkPhysicalDevice *))
+        pEnumDevices = (VkResult (*)(VkInstance, uint32_t *, VkPhysicalDevice *))
             dlsym(lib, "vkEnumeratePhysicalDevices");
-    void (*pGetProps)(VkPhysicalDevice, VkPhysicalDeviceProperties *) =
-        (void (*)(VkPhysicalDevice, VkPhysicalDeviceProperties *))
+        pGetProps = (void (*)(VkPhysicalDevice, VkPhysicalDeviceProperties *))
             dlsym(lib, "vkGetPhysicalDeviceProperties");
+    }
 
-    if (!pCreateInstance || !pEnumDevices || !pGetProps) {
-        printf("dlsym FAILED\n");
+    if (!pCreateInstance) {
+        printf("no vkCreateInstance\n");
         return 1;
     }
 
@@ -72,8 +100,26 @@ int main(void)
 
     VkInstance inst = NULL;
     VkResult r = pCreateInstance(&ci, NULL, &inst);
-    printf("vkCreateInstance -> %d\n", (int)r);
+    printf("vkCreateInstance -> %d (inst=%p)\n", (int)r, (void *)inst);
     if (r != VK_SUCCESS) return 1;
+
+    /* ICD 模式下，实例级函数现在才取得到 */
+    if (!pEnumDevices || !pGetProps) {
+        typedef void *(*PFN_gipa2)(VkInstance, const char *);
+        PFN_gipa2 gipa2 = (PFN_gipa2)dlsym(lib, "vk_icdGetInstanceProcAddr");
+        if (gipa2) {
+            pEnumDevices = (VkResult (*)(VkInstance, uint32_t *, VkPhysicalDevice *))
+                gipa2(inst, "vkEnumeratePhysicalDevices");
+            pGetProps = (void (*)(VkPhysicalDevice, VkPhysicalDeviceProperties *))
+                gipa2(inst, "vkGetPhysicalDeviceProperties");
+            printf("instance procs: enum=%p props=%p\n",
+                   (void *)pEnumDevices, (void *)pGetProps);
+        }
+    }
+    if (!pEnumDevices || !pGetProps) {
+        printf("missing instance-level procs\n");
+        return 1;
+    }
 
     uint32_t count = 0;
     r = pEnumDevices(inst, &count, NULL);
