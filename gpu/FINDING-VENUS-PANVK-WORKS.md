@@ -232,3 +232,47 @@ guest 在 ctx=3 里建了 res 5/6（SHM 环形缓冲），然后
 现在：venus 枚举通过 (api 1.4.307)、PanVK 正常、SHM 资源能建、
       只差「blob 资源创建请求没到宿主」这一环
 ```
+
+---
+
+## 决定性结果：guest 从来没发过 RESOURCE_CREATE_BLOB
+
+给 QEMU 的 `virgl_cmd_resource_create_blob()` 加了入口日志（`scripts/patch-qemu-blob-log.py`），
+跑一次 vkmark 后：
+
+```
+总数: 0
+```
+
+**guest 一次都没发过 blob 创建命令。**
+
+这直接排除了「QEMU 没把请求转下来」这个可能 —— 请求压根没到 QEMU。
+
+### 说明什么
+
+guest 的 Mesa（25.2.8）在这个配置下**不走 DRM blob 路径**。
+它建了 SHM 环形缓冲（res 5/6，走普通 `RESOURCE_CREATE`），
+然后 `vkAllocateMemory` 时直接带着
+`VkImportMemoryResourceInfoMESA{resourceId=7}` 来导入一个**宿主从未创建**的资源。
+
+也就是说 guest 认为 res 7 应该已经存在 —— 它期待宿主（或它自己通过某条 CS 命令）
+先把这个资源建好，但那条路径没跑通。
+
+### 排查范围从三个缩到一个
+
+之前列了三种可能：
+
+| 可能 | 状态 |
+|---|---|
+| QEMU 没把 blob 创建请求转下来 | ❌ **排除**（QEMU 一次都没收到） |
+| guest Mesa 走了 CS 命令而不是 DRM ioctl | ⬅️ **只剩这个** |
+| guest 认为 supports_blob_id_0 就不用建资源 | ⬅️ 也归到这里 |
+
+下一步应该在 venus 的 CS 命令分发里找：guest 发 `vkAllocateMemory` 之前，
+有没有发过 `VIRTGPU_CCMD_PIPE_RESOURCE_CREATE` 之类的命令，
+宿主有没有正确处理。入口在 `vkr_dispatch_vkAllocateMemory` 之前的
+`vn_dispatch_command`。
+
+### 这一轮的净收益
+
+一个**决定性的否定结果**：QEMU 侧完全无辜。这比继续在 QEMU 里加日志有价值得多。
