@@ -448,3 +448,70 @@ virglrenderer，两者都是重编一大坨东西。
 `FINDING-virgl-vrend-works.md` 里那条路（vrend + Mali GLES）：
 glmark2 412 分、A/B 对照快 25–100 倍、neverball 渲染正常、有可视桌面。
 **那条路随时能交付。**
+
+---
+
+## 我一直在 grep 错的文件（诊断失误）
+
+前面几轮反复报告「QEMU 日志 0 条」——**原因是我看错了文件**。
+
+`boot-venus-panvk.sh` 里：
+
+```sh
+-serial file:$LOG \        # $LOG = kvm-panvk.log  <- 串口输出
+...</dev/null >$V/qkvm.log 2>&1 &   # QEMU 的 stdout/stderr 在 qkvm.log
+```
+
+我的 `fprintf(stderr, ...)` 全都写进了 **`qkvm.log`**，而我一直在 grep
+`kvm-panvk.log`。换成正确文件后：
+
+```
+$ grep -c QEMUENTER qkvm.log   ->  847
+$ grep -c QEMUCMD   qkvm.log   ->  847
+```
+
+**847 条全在。** 白白浪费了几轮。
+
+## 拿到真实的命令清单（847 条）
+
+```
+446  type=0x105   TRANSFER_TO_HOST_2D
+446  type=0x104   RESOURCE_FLUSH
+  6  type=0x103   SET_SCANOUT
+  4  type=0x106   RESOURCE_ATTACH_BACKING
+  4  type=0x101   RESOURCE_CREATE_2D
+  4  type=0x100   GET_DISPLAY_INFO
+  3  type=0x107   RESOURCE_DETACH_BACKING
+  3  type=0x102   RESOURCE_UNREF
+  1  type=0x203   CTX_DETACH_RESOURCE
+  1  type=0x10a   RESOURCE_ASSIGN_UUID
+  1  type=0x108   GET_CAPSET_INFO
+```
+
+关键缺席：
+
+- **`GET_CAPSET` (0x109) 0 次** —— guest 从来没取过 venus capset
+- **`RESOURCE_CREATE_BLOB` (0x10b) 0 次** —— 从来没建过 blob 资源
+- `CTX_CREATE` (0x200) 也没有
+
+也就是说 guest 的 venus 完全靠环形缓冲通信，**从不使用 virtio-gpu 的
+blob 资源协议** —— 那它引用的 res 7 自然永远不存在。
+
+## 试过的开关：`supports_blob_id_0 = false`
+
+加了 `VKR_NO_BLOB_ID_0` 开关重测：
+
+- `SUBMIT_3D` (0x207) 从 0 次变成 **12 次** —— guest 的行为确实变了
+- 但 `RESOURCE_CREATE_BLOB` **仍然是 0 次**
+- 结果不变：`invalid res_id 7` / `vkAllocateMemory CS error`
+
+**所以这不是 `supports_blob_id_0` 的问题。**
+
+## 结论
+
+guest 的 Mesa 25.2.8 在这个宿主配置下，**不会**通过 DRM 创建 blob 资源，
+而它的 venus 又期待这些资源存在。这是 guest 驱动与宿主 virglrenderer
+对协议理解的不一致，不是靠某个开关能调过来的。
+
+要真正解决，需要在 Mesa 侧或 virglrenderer 侧改代码 —— 属于版本/实现对齐，
+工作量远大于前面那些「找到 bug 修掉」。
