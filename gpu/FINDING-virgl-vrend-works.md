@@ -136,3 +136,27 @@ sudo ./egltest2
 1. 跑一个真负载（glmark2 / 自写三角形/纹理）确认稳定性和性能
 2. 在 guest 里装 Wine + wined3d，试 D3D9 应用
 3. 如果要 Vulkan/DXVK，还得回头上 minigbm 攻 venus
+
+---
+
+## 真渲染验证（不只是报字符串）
+
+`gltri.c`：编译顶点/片元着色器 → 画一个全屏三角形到 64×64 离屏 FBO →
+`glFinish()` → `glReadPixels()` 回读像素并统计。
+
+```
+GL_RENDERER : virgl (Mali-G610 MC6)
+draw -> err=0x0
+colored pixels = 4096 / 4096
+avg RGB = (255, 128)  期望约 (255, 128)
+=== RENDER OK ===
+```
+
+- 着色器编译、链接全过
+- FBO 完整（`GL_FRAMEBUFFER_COMPLETE`）
+- 4096 个像素全部被三角形覆盖
+- 平均颜色 `(255, 128, 0)` 与片元着色器写的 `vec4(1.0, 0.5, 0.0)` **完全一致**
+
+这是真实的 GPU 光栅化 + 像素回读，不是"只报告不干活"。
+
+源码：`gpu/releases/gltri.c`
