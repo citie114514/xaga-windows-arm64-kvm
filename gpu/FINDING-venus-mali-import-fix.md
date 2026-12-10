@@ -131,82 +131,149 @@ apiVersion  = 1.4.307
 
 ## 5. 仍未解决（明确记录，不装成功）
 
-### 5.1 `vkMapMemory` 断在 `RESOURCE_MAP_BLOB`
+### 5.0 先更正：之前的命令编号表全错了
 
-第一轮测试观察到：
+从 QEMU 源码 `include/standard-headers/linux/virtio_gpu.h` 的
+`enum virtio_gpu_ctrl_type` 算出的**权威编号**：
+
+| hex | 命令 |
+|---|---|
+| 0x100 | GET_DISPLAY_INFO |
+| 0x101 | RESOURCE_CREATE_2D |
+| 0x102 | RESOURCE_UNREF |
+| 0x103 | SET_SCANOUT |
+| 0x104 | RESOURCE_FLUSH |
+| 0x105 | TRANSFER_TO_HOST_2D |
+| 0x106 | RESOURCE_ATTACH_BACKING |
+| 0x107 | RESOURCE_DETACH_BACKING |
+| 0x108 | GET_CAPSET_INFO |
+| 0x109 | GET_CAPSET |
+| 0x10a | GET_EDID |
+| 0x10b | RESOURCE_ASSIGN_UUID |
+| **0x10c** | **RESOURCE_CREATE_BLOB** |
+| 0x10d | SET_SCANOUT_BLOB |
+| 0x200 | CTX_CREATE |
+| 0x201 | CTX_DESTROY |
+| 0x202 | CTX_ATTACH_RESOURCE |
+| 0x203 | CTX_DETACH_RESOURCE |
+| 0x204 | RESOURCE_CREATE_3D |
+| 0x205 | TRANSFER_TO_HOST_3D |
+| 0x206 | TRANSFER_FROM_HOST_3D |
+| 0x207 | SUBMIT_3D |
+| **0x208** | **RESOURCE_MAP_BLOB** |
+| 0x209 | RESOURCE_UNMAP_BLOB |
+
+**之前的文档把编号全搞错了**：曾把 0x10a 当 CREATE_BLOB、0x10c 当 MAP_BLOB、
+0x203 当 CTX_CREATE、0x108 当 CREATE_3D。实际日志里的 `0x10c` 就是
+**CREATE_BLOB**，`0x208` 才是 MAP_BLOB。
+
+按正确编号重读实测日志，结论完全不同：
+
+| 命令 | 实测次数 | 正确含义 |
+|---|---|---|
+| 0x10c | 3 | guest 正常创建了 3 个 blob |
+| 0x208 | 3 | guest 正常映射了 3 次 |
+| 0x207 | 5–6 | SUBMIT_3D 正常 |
+| 0x202 | 3 | CTX_ATTACH_RESOURCE 正常 |
+
+也就是说：**venus 协议层是通的，guest 行为完全正常。**
+之前「guest 从不发 blob 创建」的判断，是编号读错导致的误判。
+
+### 5.1 真正的根因：宿主内核没有 `CONFIG_UDMABUF`
+
+宿主侧实测（`virgl_render_server` 的 stderr）：
 
 ```
-virgl_render_server: vkr: mem is not exportable
-virtio_gpu_virgl_process_cmd: ctrl 0x10c, error 0x1200
+XAGA export_blob: blob_size 1048576 real_fd_size 1048576 fd_type 0
+                  map_info 0x3 alloc_size 1048576 mem_type 1 flags 0x7
 ```
 
-含义：该次分配的 `mem->valid_fd_types` 是 **0**，两个分支都没设上。
-**但这一次是 type 0**（`DEVICE_LOCAL` 无 `HOST_VISIBLE`）——
-按 Vulkan 规范这种内存本来就不能 map，宿主返回「不可导出」是**正确行为**，不是 bug。
+**宿主侧完全正确**：guest 要 1 MiB，我们给的 dma_buf 也是完整的 1 MiB
+（`fd_type 0` = DMABUF）。
 
-真正的问题在 type 1（`HOST_VISIBLE`）上，见 §5.2：映射建立了，但底层没有 backing。
+问题在 QEMU 把这块 dma-buf 当成 **guest RAM** 交给 KVM：
 
-### 5.2 映射成功但底层无 backing → guest 内核崩
-
-第一轮测试里 `map -> -5` 出现在 **type 0**（`DEVICE_LOCAL` 无 `HOST_VISIBLE`）上，
-那是我测试写错 —— 按规范这种内存本来就不能 map，宿主报 `mem is not exportable` 是**正确行为**。
-
-把测试改成「只 map 有 `HOST_VISIBLE` 的类型」后重跑：
-
-```
-type 0 -> 0 (SUCCESS)
-    (无 HOST_VISIBLE，按规范不可 map，跳过)
-type 1 -> 0 (SUCCESS)      <- 然后卡住/崩
+```c
+// hw/display/virtio-gpu-virgl.c
+ret = virgl_renderer_resource_map(res->base.resource_id, &data, &size);
+memory_region_init_ram_ptr(mr, OBJECT(mr), "blob", size, data);
+memory_region_add_subregion(&b->hostmem, offset, mr);
 ```
 
-宿主日志这次**没有** `vkr:` 报错，直接是 guest 崩：
+`memory_region_init_ram_ptr` 要求这块内存能作为 **KVM guest 物理内存**使用。
+普通 dma-buf 不满足这个条件 —— **必须经 `udmabuf` 转一道**。
+
+实测确认宿主内核：
 
 ```
-error: kvm run failed Bad address
- PC=0000ffe8e220a8f4 X00=0000ffe8e184f000 X01=00000000000000a5
- X21=0000000000100000 X22=0000000000000002
- PSTATE=0000000020001000 --C- EL0t
+# CONFIG_UDMABUF is not set
+$ ls /dev/udmabuf
+No such file or directory
 ```
 
-解读：
+这就是「只有第一页有 backing」的原因：guest 页表本身可写（第一页是页表所在页），
+一旦访问 4096 之后就没有真实物理页，KVM 报 `Bad address`。
 
-- `X01 = 0xa5` 正是测试里 `memset(ptr, 0xA5, 1 MiB)` 的填充值
-- `X21 = 0x100000` 正是 1 MiB 的分配大小
-- `X00` 是目标地址，`PSTATE` 显示 EL0t（用户态）
+### 5.2 精确的 backing 边界（实测）
 
-**结论：`vkMapMemory` 拿到了地址，映射看起来建立成功，但底层没有真正的 backing 页，
-一写就 fault。** 这不是 venus 侧分配的问题，而是 QEMU 把 blob 映射到 guest
-hostmem 窗口的那一段没有真正落到我们导出的 dma_buf 上。
+`venus_mapprobe.c` 逐点单字节写：
 
-下一步该查的地方（留给下一次）：
+```
+alloc 1 MiB type 1 -> 0 (SUCCESS)
+map -> 0 (SUCCESS) ptr=0xef830b1ef000
+  写 offset 0    ... OK (读回 0x40)
+  写 offset 1    ... OK (读回 0x41)
+  写 offset 4095 ... OK (读回 0x42)
+  写 offset 4096 ... <崩溃>
+```
 
-1. QEMU `virtio-gpu` 对 `VIRTGPU_BLOB_MEM_HOST3D` 的映射路径：
-   是否用 `mmap(fd)` 直接映射，还是另建共享内存文件再拷。
-2. `VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE` 与 `USE_CROSS_DEVICE` 的组合是否与 QEMU 期望一致。
-3. `hostmem=256M` 是否太小，导致 blob 落在窗口外。
-4. `vkr_device_memory_export_blob()` 返回的 `map_info`（我们给的是 `MAP_CACHE_WC` / `CACHED`）
-   是否与 QEMU 的映射方式匹配。
+**边界精确在 4096 字节 = 一页。**
+这排除了「整个映射无效」和「大小算错」，指向「只有一页被真正映射」，
+与「dma-buf 没经 udmabuf 转成 KVM 可用内存」完全吻合。
 
-**这是必须解决的稳定性问题**：映射失败必须是「干净失败」，不能把 guest 打死。
+### 5.3 三条出路
 
-### 5.3 `vkmark` / `vkcube` 未能出分
+| 出路 | 可行性 | 说明 |
+|---|---|---|
+| **A. 换内核，打开 `CONFIG_UDMABUF`** | 高 | 需要能换内核的设备（本项目已解锁 bootloader）。这是上游 venus + blob 的标准前提 |
+| B. 改 QEMU，不用 `memory_region_init_ram_ptr` | 低 | 要另找一条「dma-buf → guest 可访问内存」的路径，等于自己实现 udmabuf |
+| C. 退回 GL 路线（vrend） | 已完成 | 路线 ② 已验证可用，只是没有 Vulkan |
+
+**A 是唯一现实解。** `CONFIG_UDMABUF` 是内核编译选项，不是模块开关，
+必须换内核 —— 这与本项目已经做过的事（刷 tee、改 vendor_boot）属于同一类操作。
+
+### 5.4 `vkmark` / `vkcube` 未能出分
 
 `vkmark` 需要 DRI3 做 present，Xvfb 没有；`MESA_VK_WSI_DEBUG=sw` 能绕开 DRI3 检查，
-但在映射问题解决前会卡在提交上。**没有拿到任何 venus 帧率数字**。
+但在映射问题解决前会卡在提交上。**没有拿到任何 venus 帧率数字。**
 
 ---
 
-## 6. 下一步（按优先级）
+## 6. 一个必须记住的工具教训
 
-1. 修 `valid_fd_types` 为空的问题（§5.1），拿到 `vkMapMemory` 成功。
-2. 修映射失败的崩溃路径（§5.2），保证失败可恢复。
-3. `vkmark --size 320x240` 出分 → 这才是「venus 真正可用」的判据。
+`virgl_render_server` **静态链接** `libvirgl.a`，而 `virglrenderer.c` 的代码
+只编进 `libvirglrenderer.so`。所以：
+
+- 改 `virglrenderer.c` 后只替换 `.so` → **日志和行为都不会变**，渲染器用的是静态副本
+- 判断方法：`grep -c XAGA build/server/virgl_render_server` 必须是 1 才算生效
+
+我在这上面浪费了好几轮，反复「加了日志却看不到」，误以为日志没输出。
+**教训：加日志后先确认日志字符串真的在那个二进制里。**
+
+---
+
+## 7. 下一步（按优先级）
+
+1. **换内核打开 `CONFIG_UDMABUF`** —— 这是 venus 出帧的唯一前提。
+   先确认 xaga 的内核源码是否可获取、能否自编。
+2. 内核换好后重跑 `venus_mapprobe`，确认 1 MiB 全部可写。
+3. `vkmark --size 320x240` 出分。
 4. 之后才是 Windows 侧：`viogpu3d`（`arehnman/yttrium-virtio-gpu` 的 ARM64 发布包）
    + Windows Venus ICD → DXVK。
 
 ---
 
-## 7. 复现方式
+## 8. 复现方式
 
 ```sh
 # 1) 宿主侧
@@ -223,7 +290,7 @@ guest 串口：`/data/local/tmp/vm/kvm-fix.log`
 
 ---
 
-## 8. 附：vtest 走网络这条路已被证伪
+## 9. 附：vtest 走网络这条路已被证伪
 
 一度想用 DroidDeck 的 vtest 传输绕开 virtio-gpu，实测不可行：
 

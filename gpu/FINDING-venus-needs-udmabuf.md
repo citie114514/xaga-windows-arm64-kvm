@@ -1,0 +1,237 @@
+# FINDING：venus 出帧的最后一道墙是内核 —— 缺 `CONFIG_UDMABUF`
+
+> 2026-12-11 凌晨。这是 venus 路线的**最终定位**。
+> 一句话：**宿主侧全部正确，guest 行为全部正确，卡在宿主内核没开 `CONFIG_UDMABUF`。**
+
+---
+
+## 1. 结论先行
+
+| 环节 | 状态 | 证据 |
+|---|---|---|
+| guest 创建 blob | ✅ 正常 | `0x10c`（RESOURCE_CREATE_BLOB）出现 3 次 |
+| guest 映射 blob | ✅ 正常 | `0x208`（RESOURCE_MAP_BLOB）出现 3 次 |
+| guest 提交 3D | ✅ 正常 | `0x207`（SUBMIT_3D）出现 5–6 次 |
+| 宿主分配 dma-buf | ✅ 正确 | `blob_size 1048576 real_fd_size 1048576` |
+| 宿主导出给 QEMU | ✅ 正确 | `fd_type 0`（DMABUF），大小完全匹配 |
+| **dma-buf → KVM guest RAM** | ❌ **断在这里** | 内核 `CONFIG_UDMABUF` 未开 |
+
+---
+
+## 2. 先更正一个害人的错误：命令编号全错了
+
+之前文档里的 venus 命令编号是凭印象写的，**全错**。
+从 QEMU 源码 `include/standard-headers/linux/virtio_gpu.h` 的
+`enum virtio_gpu_ctrl_type` 逐项累加，得到权威表：
+
+| hex | 命令 | 我之前误标为 |
+|---|---|---|
+| 0x103 | SET_SCANOUT | — |
+| 0x104 | RESOURCE_FLUSH | — |
+| 0x105 | TRANSFER_TO_HOST_2D | — |
+| 0x108 | GET_CAPSET_INFO | CREATE_3D ❌ |
+| 0x109 | GET_CAPSET | — |
+| **0x10c** | **RESOURCE_CREATE_BLOB** | MAP_BLOB ❌ |
+| **0x208** | **RESOURCE_MAP_BLOB** | — |
+| 0x200 | CTX_CREATE | — |
+| **0x203** | **CTX_DETACH_RESOURCE** | CTX_CREATE ❌ |
+| 0x204 | RESOURCE_CREATE_3D | — |
+| 0x207 | SUBMIT_3D | — |
+
+按正确编号重读实测日志：
+
+```
+0x10c × 3   → guest 正常创建了 3 个 blob
+0x208 × 3   → guest 正常映射了 3 次
+0x207 × 6   → SUBMIT_3D 正常
+0x202 × 3   → CTX_ATTACH_RESOURCE 正常
+```
+
+**结论翻转**：venus 协议层一直是通的，guest 行为一直正常。
+之前「guest 从不发 blob 创建」的判断，纯粹是编号读错。
+
+> 教训：**不要凭记忆写协议常量，去源码里算。**
+
+---
+
+## 3. 宿主侧实测：一切正确
+
+在 `vkr_device_memory.c` 的 `vkr_device_memory_export_blob()` 里加日志
+（必须加在这里，原因见 §5），`virgl_render_server` 的 stderr 输出：
+
+```
+XAGA export_blob: blob_size 1048576 real_fd_size 1048576 fd_type 0
+                  map_info 0x3 alloc_size 1048576 mem_type 1 flags 0x7
+```
+
+逐项读：
+
+- `blob_size 1048576` —— guest 要 1 MiB
+- `real_fd_size 1048576` —— 我们给的 dma_buf **也是完整 1 MiB**，没缩水
+- `fd_type 0` —— DMABUF（不是 OPAQUE）
+- `map_info 0x3` —— `MAP_CACHE_WC`
+- `mem_type 1` —— `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`
+- `flags 0x7` —— 同上
+
+**宿主侧没有任何问题。**
+
+---
+
+## 4. 精确的 backing 边界：一页
+
+`venus_mapprobe.c` 在若干偏移处做单字节写，每步 flush：
+
+```
+alloc 1 MiB type 1 -> 0 (SUCCESS)
+map -> 0 (SUCCESS) ptr=0xef830b1ef000
+  写 offset 0    ... OK (读回 0x40)
+  写 offset 1    ... OK (读回 0x41)
+  写 offset 4095 ... OK (读回 0x42)
+  写 offset 4096 ... <guest 崩：kvm run failed Bad address>
+```
+
+**边界精确在 4096 字节。**
+
+这同时排除了三种猜测：
+- 不是「整个映射无效」（前 4 KiB 能写）
+- 不是「大小算错」（宿主报的就是 1048576）
+- 不是「cache 属性不对」（能读回一致的值）
+
+只剩一种解释：**只有一页被真正映射成 guest 物理内存。**
+
+---
+
+## 5. 为什么必须是 udmabuf
+
+QEMU 拿到 blob 的映射后做的是：
+
+```c
+// hw/display/virtio-gpu-virgl.c: virtio_gpu_virgl_map_resource_blob()
+ret = virgl_renderer_resource_map(res->base.resource_id, &data, &size);
+...
+memory_region_init_ram_ptr(mr, OBJECT(mr), "blob", size, data);
+memory_region_add_subregion(&b->hostmem, offset, mr);
+```
+
+`memory_region_init_ram_ptr()` 把这段内存**当作 guest RAM** 用，
+也就是要能挂进 KVM 的二级页表。**普通 dma-buf 做不到这件事** ——
+它的页是驱动的，不在内核线性映射里，KVM 无法为它建立 stage-2 映射。
+
+标准解法是 `udmabuf`：把 memfd 的页转成 dma-buf，
+它的页来自 shmem（在 page cache 里），KVM 能正常映射。
+
+内核源码 `drivers/dma-buf/Kconfig` 里 `CONFIG_UDMABUF` 的帮助文本说得非常直白：
+
+> **A driver to let userspace turn memfd regions into dma-bufs.
+> Qemu can use this to create host dmabufs for guest framebuffers.**
+
+—— 就是为这个场景写的。
+
+### 实测确认缺失
+
+```
+$ zcat /proc/config.gz | grep UDMABUF
+# CONFIG_UDMABUF is not set
+
+$ ls /dev/udmabuf
+No such file or directory
+```
+
+### 依赖全部满足，只差打开开关
+
+```
+CONFIG_DMA_SHARED_BUFFER=y     ← 依赖 1，满足
+CONFIG_MEMFD_CREATE=y          ← 依赖 2，满足
+CONFIG_EXPERT=y                ← 满足
+# CONFIG_UDMABUF is not set     ← 只差这一项
+```
+
+`drivers/dma-buf/Makefile` 里也已经挂好：
+
+```
+obj-$(CONFIG_UDMABUF)		+= udmabuf.o
+```
+
+源码 `udmabuf.c` 在仓库里存在（8369 字节，已下载核对）。
+
+---
+
+## 6. 实施方案
+
+### 6.1 内核源码
+
+`XagaForge/android_kernel_xiaomi_mt6895`，分支 `17.0`（19★，专为 xaga / MT6895 系列）。
+设备当前跑的正是这个系列的内核：
+
+```
+Linux 5.10.247-android12-9-Pandora-26w08d
+```
+
+### 6.2 要改的地方
+
+只需要在 defconfig 里加一行：
+
+```
+CONFIG_UDMABUF=y
+```
+
+注意是 `bool`（`=y`），不是模块（`=m`）——
+`Kconfig` 里写的是 `bool "userspace dmabuf misc driver"`。
+虽然编译成模块理论上也行，但 `=y` 更稳（开机即可用，不依赖模块加载时机）。
+
+### 6.3 编译与刷入
+
+按项目已有流程（`docs/02-build-and-sign.md`、`docs/07-vendor-boot-swcodec.md`）：
+编译 → 打包 boot/vendor_boot → 用项目已有的刷入脚本。
+
+**这一步和项目已经做过的事（刷 tee、改 vendor_boot）属于同一类操作，
+风险等级相同，流程已有。**
+
+### 6.4 验证
+
+刷完重启后：
+
+```sh
+# 1) 内核里应该有这个驱动
+ls /dev/udmabuf
+
+# 2) 配置应为 y
+zcat /proc/config.gz | grep UDMABUF     # 期望 CONFIG_UDMABUF=y
+
+# 3) 重跑边界测试，期望 1 MiB 全部可写
+sudo env VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json \
+         VN_PERF=no_fence_feedback /home/ubuntu/mapprobe 1
+
+# 4) 出分
+sudo env ... xvfb-run -a vkmark --size 320x240
+```
+
+---
+
+## 7. 如果换内核不可行（备选）
+
+| 方案 | 代价 | 可行性 |
+|---|---|---|
+| 改 QEMU，不用 `memory_region_init_ram_ptr` | 等于自己实现 udmabuf，还要过 KVM 那关 | 低 |
+| 让 venus 走 SHM blob（`VIRGL_RESOURCE_FD_SHM`） | 要看 guest 是否接受；性能差（多一次拷贝） | 中，未验证 |
+| 退回 GL 路线 | 没有 Vulkan，DXVK 用不了 | 已实现，但目标未达 |
+
+---
+
+## 8. 一条工具教训（浪费了好几轮）
+
+`virgl_render_server` **静态链接** `libvirgl.a`，
+而 `virglrenderer.c` 的代码只编进 `libvirglrenderer.so`。
+
+所以：改 `virglrenderer.c` 后只替换 `.so` → **渲染器行为完全不变**，
+因为渲染器用的是静态副本。
+
+我在这上面反复「加了日志却看不到」，几次误判成「日志没输出」「命令没收到」。
+
+**判断方法**：
+
+```sh
+grep -c XAGA build/server/virgl_render_server   # 必须是 1 才算生效
+```
+
+**教训：加日志后，先确认日志字符串真的在那个二进制里。**
