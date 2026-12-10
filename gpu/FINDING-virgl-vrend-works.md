@@ -228,3 +228,20 @@ $ sudo glmark2-es2-drm --size 320x240 -b :duration=2
 
 考虑到中间隔着 virtio-gpu + vrend + EGL 两层转发，412 是合理的加速结果，
 不是软渲染能到的水平。
+
+---
+
+## A/B 对照：同一基准，virgl vs llvmpipe 软渲染
+
+同一台 guest、同一个 `glmark2-es2-drm --size 320x240 -b :duration=2`：
+
+| 渲染器 | FPS（逐项） |
+|---|---|
+| **virgl (Mali-G610 MC6)** | **393**（FrameTime 2.55 ms） |
+| llvmpipe（`LIBGL_ALWAYS_SOFTWARE=1`） | 16 / 16 / 8 / 4（FrameTime 66–277 ms） |
+
+**差 25–100 倍**，而且 llvmpipe 那组跑得极慢（帧时间 66~277 ms），
+慢到连完整分数都没跑完。
+
+这是最硬的证据：同一个 guest、同一个基准、同一个分辨率，
+只有渲染后端不同 —— 加速是真的，不是配置错觉。
