@@ -42,6 +42,7 @@ export VKR_PREFER_OPAQUE=1
 # 真正的修法是不看 lseek 的尺寸（0011），而不是绕开 AHB
 # Mali 不能导出 dma_buf（features=0x4），方案B不成立，回退 AHB
 # export VKR_NO_AHB=1
+# FORCE 会让代码跳过 AHB 分支，改用 0032 的默认 DMA_BUF 分配
 # export VKR_FORCE_DMA_BUF_EXPORT=1
 
 setsid ./qemu-system-aarch64 \
