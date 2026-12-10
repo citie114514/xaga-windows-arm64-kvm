@@ -206,9 +206,10 @@ GLSL ES 3.10, 200 个扩展
 | dma-heap 分配补丁 | ✅ 写入 `vkr_device_memory.c`，见 [`virgl-venus-android/`](virgl-venus-android/) |
 | guest venus 枚举 | ✅ `Virtio-GPU Venus (Mali-G610 MC6)` / api 1.4.307 / `DRIVER_ID_MESA_VENUS` |
 | **`vkAllocateMemory`** | ✅ **成功**（三种内存类型全部通过 —— 这就是此前一直失败的那一步） |
-| `vkMapMemory` | 🟡 映射建立成功，但底层无 backing：guest 写入即 `Bad address` |
-| guest 稳定性 | ❌ 上述 fault 会打死 guest 内核（`kvm run failed Bad address`），未修 |
-| `vkmark` 分数 | ❌ 未取得（映射未通 + WSI 需要 DRI3） |
+| `vkMapMemory` | 🟡 映射建立成功，但只有**第一页**有 backing（边界精确在 4096 字节） |
+| guest 稳定性 | ❌ 写 4096 及以后会打死 guest（`kvm run failed Bad address`） |
+| **根因** | ✅ **已定位**：宿主内核 `CONFIG_UDMABUF` 未开 |
+| `vkmark` 分数 | ❌ 未取得（等内核换好） |
 
 venus 命令流对比（QEMU 侧统计）：
 
@@ -219,9 +220,17 @@ venus 命令流对比（QEMU 侧统计）：
 | `RESOURCE_MAP_BLOB` (0x10c) | 0 | 4 |
 | `SUBMIT_3D` (0x207) | 0 | 6 |
 
-**下一步**：查 QEMU 把 blob 映射进 guest hostmem 窗口的那一段为什么没有真正落到导出的 dma_buf 上
-（`memset` 填充值 0xA5 出现在崩溃寄存器 X01 里，说明映射地址拿到了、底层没页）。
-具体排查项见 FINDING 文档 §5.2。修好之后才是 `vkmark` 出分。
+**下一步（已明确）**：换内核打开 `CONFIG_UDMABUF`。
+
+证据链完整：
+- 宿主侧实测 `blob_size 1048576 / real_fd_size 1048576 / fd_type 0 (DMABUF)` —— 完全正确
+- guest 侧 `0x10c`(CREATE_BLOB) ×3、`0x208`(MAP_BLOB) ×3、`0x207`(SUBMIT_3D) ×6 —— 完全正常
+- 逐点单字节写：offset 0/1/4095 成功，4096 崩 —— **只有一页有 backing**
+- QEMU 用 `memory_region_init_ram_ptr()` 把 blob 当 guest RAM，普通 dma-buf 进不了 KVM 二级页表
+- 内核 `# CONFIG_UDMABUF is not set`，`/dev/udmabuf` 不存在
+- 依赖全满足：`CONFIG_DMA_SHARED_BUFFER=y`、`CONFIG_MEMFD_CREATE=y`、`CONFIG_EXPERT=y`
+
+完整记录与实施方案见 [`FINDING-venus-needs-udmabuf.md`](FINDING-venus-needs-udmabuf.md)。
 
 另外已证伪一条路：**vtest 走 TCP 中继不可行**（`MESA-VIRTIO: invalid cmsghdr`）——
 vtest 用 `SCM_RIGHTS` 传 fd，跨 VM 边界传不了文件描述符。跨 VM 只能走 virtio-gpu blob。
@@ -235,7 +244,8 @@ gpu/
 ├── STATUS.md                       本文件（总状态）
 ├── README.md                       路线总览
 ├── FINDING-virgl-vrend-works.md    ★ 路线② 完整记录
-├── FINDING-venus-mali-import-fix.md ★★ 路线③ 真因与修复（2026-12-11 新）
+├── FINDING-venus-needs-udmabuf.md   ★★★ 路线③ 最终定位：缺 CONFIG_UDMABUF（2026-12-11）
+├── FINDING-venus-mali-import-fix.md 路线③ dma_buf 导入式分配（已被上面那份取代）
 ├── FINDING-venus-proxy-fd.md       路线③ 早期因果链（部分结论已被上面更正）
 ├── FINDING-venus-*.md              路线①/③ 的过程记录
 ├── FINDING-kvm-*.md                KVM 相关

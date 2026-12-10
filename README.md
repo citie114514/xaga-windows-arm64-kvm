@@ -375,9 +375,11 @@ adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
 |---|---|---|
 | guest 内 OpenGL 硬件加速 | ✅ 可用 | `GL_RENDERER = virgl (Mali-G610 MC6)`，glmark2 **412 分**，比软渲染快 25–100× |
 | guest 内 Vulkan（venus）设备枚举 | ✅ 可用 | `Virtio-GPU Venus (Mali-G610 MC6)` / api 1.4.307 / `DRIVER_ID_MESA_VENUS` |
-| Vulkan 设备内存分配 | ✅ 已通（2026-12-11） | `vkAllocateMemory` 返回 `VK_SUCCESS` |
-| Vulkan 内存映射 | ❌ 待修 | 宿主报 `vkr: mem is not exportable`，`RESOURCE_MAP_BLOB` → 0x1200 |
-| DXVK | ⏳ 未开始 | 依赖上面两项 |
+| Vulkan 设备内存分配 | ✅ 已通 | `vkAllocateMemory` 三种内存类型全部 `VK_SUCCESS` |
+| venus 协议链路 | ✅ 已通 | `CREATE_BLOB` ×3、`MAP_BLOB` ×3、`SUBMIT_3D` ×6，宿主侧大小完全匹配 |
+| Vulkan 内存映射 | ⚠️ 只有第一页有 backing | 边界精确在 4096 字节，写 4096 及以后 guest 崩 |
+| **卡点根因** | ✅ **已定位** | 宿主内核 `CONFIG_UDMABUF` 未开 |
+| DXVK | ⏳ 未开始 | 等内核换好、venus 出帧 |
 
 ### 关键认知：Mali 不能「导出」，但能「导入」
 
@@ -439,15 +441,66 @@ sudo env VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json \
   —— venus proxy 默认 fork `/libexec/virgl_render_server`，Android 上没有这个路径，会静默失败
 - `VN_PERF=no_fence_feedback` —— 不加会卡在 ring seqno 等待
 
-### 已知限制（不粉饰）
+### 当前的唯一卡点：内核缺 `CONFIG_UDMABUF`
 
-- **`vkMapMemory` 仍失败**：guest 那次走了 `VkImportMemoryResourceInfoMESA` 路径，
-  导致 `valid_fd_types` 为 0。见 FINDING 文档 §5.1。
-- **映射失败会把 guest 打死**（`kvm run failed Bad address`）。稳定性问题，未修。
-- **`vkmark` 没出过分**。需要 DRI3 做 present，Xvfb 没有；`MESA_VK_WSI_DEBUG=sw` 能绕开检查，
-  但在映射修好前会卡在提交上。
+诊断已经收敛到单一原因，证据链完整：
+
+| 环节 | 实测结果 |
+|---|---|
+| guest 创建 blob | ✅ `0x10c` ×3 |
+| guest 映射 blob | ✅ `0x208` ×3 |
+| guest 提交 3D | ✅ `0x207` ×6 |
+| 宿主分配 dma-buf | ✅ `blob_size 1048576 / real_fd_size 1048576` |
+| 宿主导出给 QEMU | ✅ `fd_type 0`（DMABUF），大小完全匹配 |
+| **dma-buf → KVM guest RAM** | ❌ 只有第一页有 backing |
+
+逐点单字节写的实测边界：
+
+```
+offset 0    -> OK
+offset 1    -> OK
+offset 4095 -> OK
+offset 4096 -> guest 崩（kvm run failed Bad address）
+```
+
+原因：QEMU 用 `memory_region_init_ram_ptr()` 把 blob 当 **guest RAM**，
+要求这段内存能进 KVM 二级页表。普通 dma-buf 做不到，**必须经 udmabuf 转**。
+
+内核源码 `drivers/dma-buf/Kconfig` 里这个选项的帮助文本原话：
+
+> *"A driver to let userspace turn memfd regions into dma-bufs.
+> Qemu can use this to create host dmabufs for guest framebuffers."*
+
+—— 就是为这个场景写的。
+
+本机实测：
+
+```
+# CONFIG_UDMABUF is not set
+$ ls /dev/udmabuf
+No such file or directory
+```
+
+依赖全部满足，只差打开开关：
+
+```
+CONFIG_DMA_SHARED_BUFFER=y
+CONFIG_MEMFD_CREATE=y
+CONFIG_EXPERT=y
+```
+
+**解法**：用 `XagaForge/android_kernel_xiaomi_mt6895`（分支 `17.0`，设备当前跑的就是这个系列）
+编译内核，defconfig 加一行 `CONFIG_UDMABUF=y`，按项目已有流程刷入。
+
+完整记录见 [`gpu/FINDING-venus-needs-udmabuf.md`](gpu/FINDING-venus-needs-udmabuf.md)。
+
+### 其他已知限制
+
+- **`vkmark` 还没出过分**：等内核换好。
 - **vtest 走网络已被证伪**：vtest 用 `SCM_RIGHTS` 传 fd，TCP 中继带不了文件描述符
   （`MESA-VIRTIO: invalid cmsghdr`）。跨 VM 边界只能走 virtio-gpu blob。
+- **命令编号曾记录错误**：早期文档里的 venus 命令编号是凭印象写的，全错。
+  权威表见 FINDING 文档，从 QEMU 源码的 `enum virtio_gpu_ctrl_type` 算出。
 
 ### Windows guest + DXVK 的下一步
 
