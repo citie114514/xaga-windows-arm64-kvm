@@ -153,3 +153,43 @@ proxy 层有过改动，值得试 1.4.x 看是否已修。
 - KVM 启动 **7 秒**（`-accel kvm -cpu host`，补丁 0013）
 - guest 里 `vulkaninfo` → `Virtio-GPU Venus (Mali-G610 MC6)`，`vendorID=0x13b5`
 - 非 root 路线成立（系统自带 Mali Vulkan 驱动，不设 `VK_ICD_FILENAMES`）
+
+---
+
+## 重要修正（同日稍晚）：坏的不是 proxy socket
+
+0021 的 dup 补丁编完发现二进制 md5 没变，进一步查证：
+
+- `proxy_socket.c` **根本没有编进 `build-android-static`**（找不到 `proxy_socket.c.o`）
+- 二进制里 `strings` 搜不到 0021 加的那句日志
+
+也就是说：那句 `failed to send message: Bad file descriptor` **不是** proxy 打的，
+而是 **`server/render_socket.c:205`** 的 `render_log()` 打的
+（两处文案一模一样，之前认错了）。
+
+所以真正坏掉的是 **render server 与 QEMU 之间的 per-context socket**
+（`ctx->socket.fd`，由 QEMU 通过 SCM_RIGHTS 传过来的那个），
+不是 virglrenderer 内部 proxy 层的 socket。
+
+`failed to dispatch context op N` 来自 `server/render_context.c` 的 fail 分支。
+
+### 顺带发现的一个真实缺陷
+
+`render_context_dispatch_create_resource()`：
+
+```c
+if (!ok)
+   return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
+```
+
+资源创建失败时回的是一个 **不带 fd 的 reply**。对应到 QEMU 侧
+`proxy_context_get_blob()` 就是 `reply_fd_count == 0`
+→ 打出 `invalid reply for blob N` —— 这正是最早看到的那条日志。
+所以 `invalid reply for blob` 是**结果**，不是原因。
+
+### 修正后的下一步
+
+在 `render_socket_init()` / `render_socket_fini()` 里打印 fd 编号，
+并在 `render_context_destroy` 前后对比 `/proc/self/fd`，确认这个
+QEMU 传来的 per-context fd 是被谁关掉的（嫌疑：context 创建失败后
+`fail:` 分支的 `close(req_fds[i])` 与 dispatch 内部的 close 重复）。

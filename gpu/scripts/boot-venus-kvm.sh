@@ -29,6 +29,8 @@ export VIRGL_LOG_LEVEL=debug
 export VIRGL_LOG_FILE=$V/virgl.log
 # AHB 的 fd 不支持 lseek，dma_buf_size 恒为 0/-1；0011 靠这个开关跳过尺寸检查
 export VKR_ALLOW_ZERO_SIZE_FD=1
+# 0021: 绕开 ctx socket 被误关的问题
+export VKR_PROXY_SOCKET_DUP=1
 # 系统 Mali 原生支持 dma_buf 导出，跳过 AHB（AHB 的 fd 不支持 lseek）
 # AHB 是必需的：Android 没有 gbm，且 Mali 的 is_dma_buf_fd_export_supported 为假
 # 真正的修法是不看 lseek 的尺寸（0011），而不是绕开 AHB
