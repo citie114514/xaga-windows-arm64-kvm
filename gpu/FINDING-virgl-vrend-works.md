@@ -296,3 +296,40 @@ QEMU 的 VNC 拿不到 → 截图全黑。所以要在 guest 里跑 `Xorg + x11v
 ```bash
 python vncsnap.py 127.0.0.1 5901 out.png
 ```
+
+---
+
+## 一键启动脚本
+
+`gpu/scripts/start-gpu-vm.sh`：
+
+```sh
+sh start-gpu-vm.sh
+```
+
+它做四件事：
+
+1. 用 vrend(virgl) + Mali GLES 启动 QEMU（KVM 加速）
+2. 等 guest SSH 就绪
+3. 在 guest 里拉起 `Xorg`（modesetting 直驱 virtio-gpu）+ `x11vnc` + `glxgears`
+4. 建立 adb 端口转发，打印连接方式
+
+### 关键：5901 直接在 QEMU 层转发
+
+`boot-virgl-kvm.sh` 的 netdev 现在是：
+
+```
+-netdev user,id=n0,hostfwd=tcp::2234-:22,hostfwd=tcp::5901-:5901,dns=223.5.5.5
+```
+
+所以 **不需要 SSH 隧道** —— `adb forward tcp:5901 tcp:5901` 之后
+直接连 `127.0.0.1:5901` 就能看到桌面。
+
+### 用起来
+
+```sh
+adb forward tcp:5901 tcp:5901
+# 任意 VNC 客户端连 127.0.0.1:5901（无密码）
+# 或者抓一张图：
+python gpu/scripts/vncsnap.py 127.0.0.1 5901 shot.png
+```
