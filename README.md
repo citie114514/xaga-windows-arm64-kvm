@@ -9,6 +9,18 @@
 > 而且变量更多。**能用同基座就用同基座。**
 > **不用刷机、不用换系统、留在 Android 里就能玩虚拟机。**
 
+> ## GPU 3D 加速：已跑通（virgl/vrend + Mali GLES）
+>
+> guest 里 `GL_RENDERER = virgl (Mali-G610 MC6)`，GLES 3.1，
+> glmark2 412 分，A/B 对照比软渲染快 25–100 倍，有可视桌面 + VNC 截图。
+>
+> **关键认知修正**：Mali 设备的正确路线是 **vrend + GLES**，不是 venus + Vulkan。
+> venus 需要 Mali 提供 GPU 可导入的 buffer，而原厂驱动三条路全堵
+> （不能导出 dma_buf / OPAQUE 要 minigbm / gralloc 缓冲导入被拒）。
+> 社区所谓「Mali 改版」走的正是 GL 这条路。
+>
+> → [gpu/FINDING-virgl-vrend-works.md](gpu/FINDING-virgl-vrend-works.md)
+
 ---
 
 > # 定位说明：KVM 与编解码可以两全（2026-10-08 更新）
