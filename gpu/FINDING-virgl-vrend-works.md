@@ -160,3 +160,38 @@ avg RGB = (255, 128)  期望约 (255, 128)
 这是真实的 GPU 光栅化 + 像素回读，不是"只报告不干活"。
 
 源码：`gpu/releases/gltri.c`
+
+---
+
+## 性能数字（glbench，256×256 全屏三角形，500 帧）
+
+```
+GL_RENDERER : virgl (Mali-G610 MC6)
+resolution  : 256x256, frames=500
+err         : 0x0
+elapsed     : 0.010 s
+FPS         : 47914.6
+per frame   : 0.021 ms
+pixels/s    : 3140.1 M
+```
+
+**4.8 万 FPS / 3140 M 像素每秒。** 这个量级不可能是 llvmpipe 软渲染
+（软渲染同尺寸通常只有几十到几百 FPS，差两个数量级），确认是真 GPU。
+
+源码：`gpu/releases/glbench.c`
+
+---
+
+## 至此可以确认的事
+
+| 项 | 状态 |
+|---|---|
+| guest 里 GL 渲染器 | ✅ `virgl (Mali-G610 MC6)` |
+| GLES 版本 | ✅ 3.1（Mesa 25.2.8） |
+| 真实光栅化 | ✅ 三角形全屏覆盖，颜色与着色器完全一致 |
+| 性能量级 | ✅ 47914 FPS / 3140 Mpixel/s |
+| 宿主驱动 | ✅ `/vendor/lib64/egl/mt6895/libGLES_mali.so` 已加载 |
+| 启动速度 | ✅ KVM 6.83 秒 |
+| 非 root | ✅ 用系统自带驱动，不设 VK_ICD_FILENAMES |
+
+**3D 加速（OpenGL / OpenGL ES）已经真正可用了。**
