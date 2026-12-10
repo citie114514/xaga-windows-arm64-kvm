@@ -276,3 +276,69 @@ guest 的 Mesa（25.2.8）在这个配置下**不走 DRM blob 路径**。
 ### 这一轮的净收益
 
 一个**决定性的否定结果**：QEMU 侧完全无辜。这比继续在 QEMU 里加日志有价值得多。
+
+---
+
+## `VN_PERF=no_fence_feedback` 是必需的（文档里记过，这次验证了）
+
+不设它时：
+
+```
+MESA-VIRTIO: debug: stuck in ring seqno wait with iter at 4096
+MESA-VIRTIO: debug: aborting on ring fatal error at iter 4096
+```
+
+设了之后 vkmark **越过了枚举、进入实际 benchmark**：
+
+```
+    Device ID:      0xA8670000
+    Device Name:    Virtio-GPU Venus (Mali-G610 MC6)
+    Driver Version: 104865800
+    Device UUID:    fd8a39def40cf18fceef182f7211ad1e
+=======================================================
+[vertex] device-local=true:
+```
+
+**这是本项目第一次跑到「真正开始画东西」这一步。**
+
+## 但第一个 benchmark 就撞上资源问题
+
+```
+[vertex] device-local=true:MESA-VIRTIO: debug: vn_ring_submit abort on fatal
+```
+
+宿主侧：
+
+```
+create_resource ctx=3 res=13 blob_id=0 size=135168  -> ok=1 type=2 fd=7
+create_resource ctx=3 res=14 blob_id=0 size=1048576 -> ok=1 type=2 fd=7
+vkr: ext mem dma_buf: features=0x6 exportable=1
+vkr: failed to import resource: ctx=3 invalid res_id 15
+vkr: vkAllocateMemory resulted in CS error
+```
+
+res 13/14 是 venus 的环形缓冲（SHM）。真正要用的 res 15 没被创建。
+
+## vkcube 的情况
+
+```
+Selected WSI platform: xlib
+Environment variable DISPLAY requires a valid value.
+```
+
+vkcube 需要窗口系统，而且**没有 headless WSI**（`--wsi headless` 不支持）。
+要跑它得先在这个 guest 里装 Xorg/Xvfb —— 那是另一件事。
+
+vkmark 走 KMS/DRM 不需要显示，所以后续测试以 vkmark 为主。
+
+## 当前状态总结
+
+| 项 | 状态 |
+|---|---|
+| venus 枚举 | ✅ Virtio-GPU Venus (Mali-G610 MC6)，api 1.4.307 |
+| 宿主驱动 | ✅ PanVK，exportable=1 |
+| 进入 benchmark | ✅ 需要 `VN_PERF=no_fence_feedback` |
+| 实际渲染 | ❌ 第一个 benchmark 就撞 `invalid res_id 15` |
+| vkcube | ⏸ 需要窗口系统，guest 里没装 |
+
+**失败点已经从「完全打不通」推进到「第一条 draw 之前的资源分配」。**
