@@ -395,3 +395,56 @@ guest 的 Mesa 25.2.8 在这个配置下，`vkAllocateMemory` 时直接引用
 - ✅ 排除 QEMU 侧两个资源创建路径（都是 0 次调用）
 - ✅ 查明 res 11–14 是 venus 环形缓冲（宿主内部创建），不是 guest 请求的
 - ❌ 仍未跑出 vkmark 分数
+
+---
+
+## 边界收窄：venus 的「查询」全好，只有「设备内存分配」坏
+
+`vulkaninfo` 完整输出（不是 `--summary`）能跑通：
+
+```
+deviceName        = Virtio-GPU Venus (Mali-G610 MC6)
+maxMemoryAllocationCount = 4294967295
+bufferImageGranularity   = 0x00000040
+deviceName        = Mali-G610 MC6          <- 宿主侧 PanVK 的回报
+```
+
+它创建设备、查询 properties / memory properties / 扩展列表，全部正常。
+
+**所以 venus 的环形通信、命令编解码、设备创建都是好的。**
+唯一坏的是：`vkAllocateMemory` 要走设备内存时，guest 引用一个宿主从不创建的资源。
+
+## 尝试记录（QEMU 命令日志没抓到，原因待查）
+
+给 `virtio_gpu_virgl_process_cmd` 顶部加了命令日志，确认：
+
+- 补丁在二进制里（`strings | grep -c QEMUCMD` = 1）
+- 部署的二进制 md5 与本地一致（`aa021562...`）
+- 但日志里 **0 条 QEMUCMD，也 0 条 "ctrl 0x"**
+
+而 EDK2 固件侧的 `VirtioGpuSendCommandWithReply: Request=0x103 Response=0x1203`
+是有的 —— 说明命令确实到了 QEMU 并被回复了，只是没走我加日志的那个函数入口
+（或走了但被 `VIRTIO_GPU_FILL_CMD` 提前 return 掉了）。
+
+**这一条没查清，不写结论。**
+
+## 诚实的进度评估
+
+| 阶段 | 状态 |
+|---|---|
+| venus 枚举 | ✅ |
+| venus 设备创建 / 属性查询 | ✅ |
+| venus 环形通信 | ✅ |
+| venus 设备内存分配 | ❌ guest 引用从不创建的资源 |
+| 定位到具体代码行 | ⏸ QEMU 命令日志没抓到，需换方法 |
+
+**这不是「差一个 bug」的距离了，是版本兼容问题。**
+guest 是 Mesa 25.2.8，宿主是 virglrenderer 1.3.0。两边对「谁来创建资源」
+的理解不一致。要解决得对齐版本 —— 要么换 guest Mesa，要么升级宿主
+virglrenderer，两者都是重编一大坨东西。
+
+## 与此同时，GL 路线是好的
+
+`FINDING-virgl-vrend-works.md` 里那条路（vrend + Mali GLES）：
+glmark2 412 分、A/B 对照快 25–100 倍、neverball 渲染正常、有可视桌面。
+**那条路随时能交付。**
