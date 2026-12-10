@@ -32,7 +32,9 @@ export VKR_ALLOW_ZERO_SIZE_FD=1
 # 系统 Mali 原生支持 dma_buf 导出，跳过 AHB（AHB 的 fd 不支持 lseek）
 # AHB 是必需的：Android 没有 gbm，且 Mali 的 is_dma_buf_fd_export_supported 为假
 # 真正的修法是不看 lseek 的尺寸（0011），而不是绕开 AHB
+# Mali 不能导出 dma_buf（features=0x4），方案B不成立，回退 AHB
 # export VKR_NO_AHB=1
+# export VKR_FORCE_DMA_BUF_EXPORT=1
 
 setsid ./qemu-system-aarch64 \
   -accel kvm -cpu host \

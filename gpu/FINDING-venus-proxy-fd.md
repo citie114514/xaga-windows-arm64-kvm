@@ -1,0 +1,155 @@
+# venus 映射失败的完整因果链（2026-12-10 晚）
+
+> 设备：xagapro / MT6895 / Mali-G610 MC6，KVM 启动 7 秒。
+> 结论：**不是 fence 的问题，也不是 Mali 不能导出，而是 per-context proxy socket 变坏。**
+
+---
+
+## 一句话因果链
+
+```
+proxy socket 变坏 (EBADF)
+  → blob 创建失败（guest 内核报 0x1200 UNSPEC, command 0x010c）
+    → 资源没有宿主后端
+      → vkMapMemory 返回 -5 (VK_ERROR_MAP_FAILED)
+        → vkCreateFence / vkQueueWaitIdle 返回 -1 (OOM)
+```
+
+每一环都有实测证据，见下。
+
+---
+
+## 证据 1：`vkMapMemory` 精确失败在 -5
+
+`maptest`（`gpu/releases/maptest.c`）只做「分配 → 绑定 → 映射」：
+
+```
+vkAllocateMemory(dev, &mai, ...)          -> 0
+vkMapMemory(dev, mem, 0, WHOLE, 0, &ptr)  -> -5  <<< FAIL
+vkCreateBuffer(...)                        -> 0
+vkBindBufferMemory(...)                    -> 0
+vkMapMemory(dev, mem2, 0, WHOLE, 0, &ptr2)-> -5  <<< FAIL
+```
+
+**分配和绑定都成功，只有映射失败。** 所以不是内存不够，是这块内存没有可映射的宿主后端。
+
+---
+
+## 证据 2：guest 内核说 blob 创建失败
+
+```
+[drm:virtio_gpu_dequeue_ctrl_func] *ERROR* response 0x1200 (command 0x10c)
+```
+
+- `0x010c` = `VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB`
+- `0x1200` = `VIRTIO_GPU_RESP_ERR_UNSPEC`
+
+QEMU 在 `virgl_renderer_resource_create_blob()` 返回 false 时就回 UNSPEC。
+所以 **blob 在宿主侧就没建起来**，guest 自然映射不了。
+
+---
+
+## 证据 3：宿主侧 blob 创建撞上 EBADF
+
+```
+D virgl_render_server: failed to send message: Bad file descriptor
+D virgl_render_server: failed to dispatch context op 2
+```
+
+blob 创建走的是 `proxy_context_get_blob()` → `proxy_socket_send_request(&ctx->socket, ...)`。
+`EBADF` 意味着 `ctx->socket.fd` 这个 fd 在进程里**已经不是打开状态**。
+
+---
+
+## 证据 4：这个 fd 在创建时是好的
+
+`proxy_client_create_context()` 收到 fd 后做了校验：
+
+```c
+if (!proxy_socket_is_seqpacket(ctx_fd)) { close(ctx_fd); return false; }
+```
+
+校验不过就会 `failed to create a context` 并放弃。我们没看到这条日志，
+说明 **ctx_fd 在 context 创建时是合法的 SOCK_SEQPACKET**，
+是之后被某处 `close()` 掉的。
+
+所以这是一个 **fd 生命周期 bug（双关/误关）**，不是权限、不是设备、不是 Mali 的问题。
+
+---
+
+## 证据 5：Mali 确实不能导出 dma_buf（推翻了方案 B）
+
+用 0020 补丁打印 `vkGetPhysicalDeviceExternalBufferProperties` 的真实位：
+
+```
+vkr: ext mem dma_buf: features=0x4 exportFromImported=0x0 compatible=0x200 exportable=0
+```
+
+解码：
+
+| 字段 | 值 | 含义 |
+|---|---|---|
+| `features` | `0x4` | 只有 `VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT`，**没有 EXPORTABLE_BIT(0x1)** |
+| `exportFromImportedHandleTypes` | `0x0` | 不支持把导入的 handle 再导出 |
+| `compatibleHandleTypes` | `0x200` | `VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT` |
+
+**Mali 专有驱动只支持「导入」dma_buf，不支持「导出」。**
+
+所以 `VKR_FORCE_DMA_BUF_EXPORT=1`（0020）这条路前提就不成立 ——
+强制置真只会让 venus 去做一件驱动做不到的事。已从启动脚本里撤掉。
+
+这也解释了为什么上游 virglrenderer 在 Android 上必须走
+AHB（`AHardwareBuffer` 外部分配 + 导入）那条路（补丁 0001）：
+因为厂商驱动不给你导出。
+
+---
+
+## 当前运行配置
+
+`gpu/scripts/boot-venus-kvm.sh`：
+
+```sh
+export VKR_ALLOW_ZERO_SIZE_FD=1   # AHB 的 fd 不支持 lseek
+# export VKR_NO_AHB=1             # 方案B，因 Mali 不能导出 dma_buf 而放弃
+# export VKR_FORCE_DMA_BUF_EXPORT=1
+```
+
+`hostmem=256M`，`venus=on,blob=on`，KVM。
+
+---
+
+## 下一步该查什么
+
+### 首选：找那个 double close
+
+`ctx->socket.fd` 被谁关了。嫌疑集中在：
+
+1. `vkr_device_memory_export_blob()` 里的 `close(fd)` 失败分支
+   —— 如果 `fd` 恰好等于 ctx socket 的编号，就会误关
+2. `vkr_ahb_alloc()` 返回的 fd 由调用方 `close()` 的路径
+   （`vkr_dispatch_vkAllocateMemory` 的 `local_import_info.fd` 清理）
+3. `proxy_socket_receive_reply_with_fds()` 收到多余 fd 时的关闭逻辑
+
+最快的验证手段：在 `proxy_socket_init()` 里记下 fd，在
+`proxy_socket_fini()` 里打日志，再在每次 `close()` 前后对比
+`/proc/self/fd` —— 或者直接用 `strace -f -e trace=close,dup` 抓一遍。
+
+### 次选：升 virglrenderer
+
+当前是 **1.3.0**（tarball，无 git 历史）。上游更新的版本里
+proxy 层有过改动，值得试 1.4.x 看是否已修。
+
+### 备选：绕开 proxy
+
+`VIRGL_RENDERER_RENDER_SERVER` 让 virglrenderer 起了 proxy 层。
+如果能让 venus 直接在 QEMU 进程里跑（不经过 proxy socket），
+这条 bug 就绕过去了 —— 但需要改 `virglrenderer.c` 的初始化路径，
+让 venus 在没有 RENDER_SERVER 时也能初始化。
+
+---
+
+## 已确认可用的基线（没被破坏）
+
+- KVM 启动 **7 秒**（`-accel kvm -cpu host`，补丁 0013）
+- guest 里 `vulkaninfo` → `Virtio-GPU Venus (Mali-G610 MC6)`，`vendorID=0x13b5`
+- 非 root 路线成立（系统自带 Mali Vulkan 驱动，不设 `VK_ICD_FILENAMES`）
