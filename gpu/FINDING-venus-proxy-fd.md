@@ -193,3 +193,84 @@ if (!ok)
 并在 `render_context_destroy` 前后对比 `/proc/self/fd`，确认这个
 QEMU 传来的 per-context fd 是被谁关掉的（嫌疑：context 创建失败后
 `fail:` 分支的 `close(req_fds[i])` 与 dispatch 内部的 close 重复）。
+
+---
+
+## 最终定位（19:35）：DMABUF blob 的 res_fd 是 0
+
+加了两处日志后拿到决定性数据：
+
+```
+render socket fd 35 -> dup 64
+render socket fd 3  -> dup 65
+blob res=3 fd_type=2 res_fd=6 fcntl=1     ← SHM，fd 6 有效
+blob res=4 fd_type=2 res_fd=6 fcntl=1     ← SHM，fd 6 有效
+blob res=5 fd_type=0 res_fd=0 fcntl=0     ← DMABUF，res_fd=0
+blob res=6 fd_type=0 res_fd=0 fcntl=-1    ← DMABUF，res_fd=0 且 fd 0 已关闭
+failed to send message: Bad file descriptor (fd=65 fcntl=1)
+```
+
+### 先纠正一个判读错误
+
+`enum virgl_resource_fd_type` 的真实定义（`src/virgl_resource.h:35`）是：
+
+```c
+enum virgl_resource_fd_type {
+   VIRGL_RESOURCE_FD_DMABUF,          /* = 0 */
+   VIRGL_RESOURCE_FD_OPAQUE,          /* = 1 */
+   VIRGL_RESOURCE_FD_SHM,             /* = 2 */
+   VIRGL_RESOURCE_OPAQUE_HANDLE,      /* = 3 */
+   VIRGL_RESOURCE_FD_INVALID = -1,
+};
+```
+
+所以 `fd_type=0` 是 **DMABUF**，不是 INVALID。之前按「0=INVALID」判读是错的。
+
+### 真正的 bug
+
+**DMABUF 类型的 blob，`blob.u.fd` 出来是 0。**
+
+而 `render_context_dispatch_create_resource()` 无条件把这个 fd 塞进 SCM_RIGHTS：
+
+```c
+render_socket_send_reply_with_fds(&ctx->socket, &reply, sizeof(reply), &res_fd, 1);
+```
+
+于是 `sendmsg` 试图传 fd 0：
+- res=5 时进程里 fd 0 还开着（fcntl=0）→ 把 **stdin** 当 blob fd 传了出去
+- res=6 时 fd 0 已关闭（fcntl=-1）→ `sendmsg` 返回 **EBADF**，整条 reply 丢失
+
+reply 丢了 → QEMU 侧 `proxy_context_get_blob()` 失败 → 宿主回
+`VIRTIO_GPU_RESP_ERR_UNSPEC` → guest 内核报 `RESOURCE_CREATE_BLOB` 失败
+→ 资源没有宿主后端 → `vkMapMemory` 返回 `-5`。
+
+**整条因果链闭合，源头就是「DMABUF blob 的 fd 是 0」。**
+
+### 为什么 DMABUF blob 的 fd 会是 0
+
+`vkr_renderer_create_resource()` 里是 `*out_res_fd = blob.u.fd;`，
+所以问题出在 `vkr_device_memory_export_blob()` 产出的 `blob.u.fd`。
+
+注意：`struct virgl_context_blob blob;` 在
+`vkr_context_create_resource_from_device_memory()` 里是**栈上未初始化**的，
+只在函数末尾 `*out_blob = blob;`。如果某条路径提前 return true 而没写
+`blob.u.fd`，就会拿到垃圾值 —— 这里恰好是 0。
+
+而且 `vkr_renderer_create_resource()` 里原本有一句
+
+```c
+assert(blob.type == VIRGL_RESOURCE_FD_SHM || blob.type == VIRGL_RESOURCE_FD_DMABUF ||
+       blob.type == VIRGL_RESOURCE_FD_OPAQUE);
+```
+
+**release 构建被 NDEBUG 去掉**，所以这个校验从来没生效过（0024 已把它换成硬检查）。
+
+### 下一步（明确）
+
+1. 在 `vkr_device_memory_export_blob()` 里打印每条分支最终设置的
+   `blob->type` / `blob->u.fd`，找出 DMABUF 分支为什么没写 fd
+   （重点看 `mem->might_export` 为假时走的路径）
+2. 在 `render_context_dispatch_create_resource()` 里，`res_fd <= 0` 时
+   **不要**走 `send_reply_with_fds`，改成 `send_reply`（不带 fd），
+   这样至少不会把 stdin 传出去、也不会 EBADF
+3. 给 `struct virgl_context_blob blob` 加 `= {0}` 初始化，避免未初始化值
