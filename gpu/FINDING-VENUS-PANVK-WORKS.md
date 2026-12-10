@@ -136,3 +136,51 @@ vkr: ring_submit_cmd: vn_dispatch_command failed
   最小 Vulkan 枚举器，能直接判定「当前进程实际加载的是哪个 Vulkan 驱动」
 - `gpu/scripts/render-server-panvk.sh` —— PanVK 包装脚本
 - `gpu/scripts/boot-venus-panvk.sh` —— venus + PanVK 启动脚本
+
+---
+
+## 追到最后一环：资源表是 per-context 的
+
+加日志（0039）后拿到精确序列：
+
+```
+vkr: create_resource res=3 blob_id=0 size=135168  flags=0x1 -> ok=1 type=2 fd=6
+vkr: create_resource res=4 blob_id=0 size=1048576 flags=0x1 -> ok=1 type=2 fd=6
+vkr: create_resource res=5 blob_id=0 size=135168  flags=0x1 -> ok=1 type=2 fd=7
+vkr: create_resource res=6 blob_id=0 size=1048576 flags=0x1 -> ok=1 type=2 fd=7
+vkr: failed to import resource: invalid res_id 7
+vkr: vkAllocateMemory resulted in CS error
+```
+
+（`type=2` = `VIRGL_RESOURCE_FD_SHM`，`flags=0x1` = USE_MAPPABLE，
+说明这几个都是 venus 内部的 SHM 环形缓冲，不是 blob。）
+
+### 关键观察
+
+- res 3/4 建在**一个上下文**，res 5/6 建在**另一个上下文**（fd 从 6 变 7）
+- 导入失败的是 **res 7** —— 从来没被创建过
+- `vkr_context_get_resource(ctx, res_id)` 查的是**当前 venus 上下文**的资源表
+
+所以最可能的原因是：**guest 在某个上下文里 import 一个在另一个上下文
+（或根本没建）的资源**。venus 的资源表是 per-`vkr_context` 的，
+跨上下文不可见。
+
+### 下一步（很具体）
+
+1. 在 `vkr_context_import_resource` 和 `vkr_get_fd_info_from_resource_info`
+   里把 **ctx_id** 也打出来，确认 res 7 该属于哪个上下文
+2. 在 `vkr_renderer_create_resource` 里打 ctx_id，和上面的对照
+3. 如果确认是跨上下文，就要看 venus 的 `VkImportMemoryResourceInfoMESA`
+   语义是不是本来就该支持跨上下文（或 QEMU 侧创建资源时用错了 ctx）
+
+### 当前整体状态（这是重点）
+
+```
+✅ venus 枚举：Virtio-GPU Venus (Mali-G610 MC6)，api 1.4.307
+✅ 宿主驱动：PanVK，exportable=1，能导出 dma_buf
+✅ blob/SHM 资源能正常创建，fd 有效
+✅ 之前的 vkMapMemory -5 / RESOURCE_CREATE_BLOB UNSPEC / vkCreateFence OOM 全部消失
+❌ vkmark 跑到资源导入时失败（跨上下文资源表）
+```
+
+**从「完全打不通」到「只差资源表这一环」** —— 这是实质性的推进。
