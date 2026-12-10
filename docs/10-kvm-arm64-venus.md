@@ -247,7 +247,7 @@ PanVK 在 xaga 上 41/41 全部通过，详见 `docs/09` 第 3 节。宿主侧 r
 | 限制 | 说明 |
 |---|---|
 | 无 `EGL_EXT_image_dma_buf_import` | 零拷贝 AHB 呈现不可行，只能 `wl_shm` CPU 拷贝 / VNC |
-| 厂商 Mali 不能导出 dma-buf | 所以宿主 renderer 必须用 PanVK，不能用厂商驱动 |
+| 厂商 Mali 不能导出 dma-buf | **但能导入** —— 宿主自己从 `/dev/dma_heap/*` 分配再导入即可，不需要 PanVK、不需要 root。见下方 §7 |
 | 内存 | 会话中可能只剩 1–2 GB；BC 纹理解码膨胀 4–8 倍。8GB 版勉强，6GB 版不建议 3D |
 | SELinux | `/dev/dma_heap/*` 与 `/dev/mali0` 对 app uid 可能受限；`virgl_render_server` 需由有权限的进程启动 |
 
@@ -262,3 +262,60 @@ PanVK 在 xaga 上 41/41 全部通过，详见 `docs/09` 第 3 节。宿主侧 r
 | [panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android) | PanVK on kbase，v6–v14 |
 | [utmapp/viogpu-wddm](https://github.com/utmapp/viogpu-wddm) | 成熟 WDDM display-only 驱动 |
 | [viogpu3d PR #1753](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1753) | WDDM 2.0 on Venus（draft） |
+
+---
+
+## 7. 2026-12-11 更正：不需要 PanVK，也不需要 root
+
+上面 §5 把「厂商 Mali 不能导出 dma-buf」推成了「宿主 renderer 必须用 PanVK」。
+**这个推论是错的。** 不能导出不等于不能用。
+
+### 正确做法
+
+宿主自己从 `/dev/dma_heap/*` 分配 dma-buf，再**导入**给厂商驱动：
+
+```
+open("/dev/dma_heap/system-uncached") -> DMA_HEAP_IOCTL_ALLOC -> fd
+   -> vkAllocateMemory(VkImportMemoryFdInfoKHR{DMA_BUF, fd})
+```
+
+这就是 DroidDeck / MaliBridge 在 Mali 上跑 DXVK 的做法
+（`tools/venus/virglrenderer-android.patch`，virglrenderer 1.3.0）。
+
+### 设备实测（`gpu/releases/dmabuf_import_test.c`，无 root）
+
+```
+device: Mali-G610 MC6  api=1.4.363
+heap system / system-uncached / mtk_mm / mtk_mm-uncached
+  -> import VK_SUCCESS + map VK_SUCCESS（四个全部，root 与非 root 一致）
+```
+
+顺带更正：早先记录的「厂商 Mali api 1.1.177 / features=0x4」是**探针 bug**
+（`VkPhysicalDeviceProperties` 只声明 6 个字段，驱动写越界）。
+真值是 **Vulkan 1.4.363**，且 DXVK 要的 9 项特性全部齐备 ——
+兼容层在 G610 上大概率不必需。
+
+### 落地结果
+
+| 项 | 状态 |
+|---|---|
+| venus 设备枚举 | 已通 `Virtio-GPU Venus (Mali-G610 MC6)` / api 1.4.307 |
+| `vkAllocateMemory` | 已通（此前一直失败的那一步） |
+| `vkMapMemory` | 未通：`vkr: mem is not exportable` -> `RESOURCE_MAP_BLOB` 0x1200 |
+| guest 稳定性 | 未通：映射失败后 guest 内核崩（`kvm run failed Bad address`） |
+
+宿主渲染器已改为 venus-only 构建（不含 vrend，因此不需要 libepoxy），
+Windows NDK 交叉编译，不依赖 WSL。源码改动见 [`../gpu/virgl-venus-android/`](../gpu/virgl-venus-android/)，
+完整根因与待办见 [`../gpu/FINDING-venus-mali-import-fix.md`](../gpu/FINDING-venus-mali-import-fix.md)。
+
+### 一条已证伪的路
+
+试过用 DroidDeck 的 vtest 传输绕开 virtio-gpu（unix socket -> TCP 中继 -> guest），
+实测不行：
+
+```
+MESA-VIRTIO: debug: invalid cmsghdr
+```
+
+**vtest 用 `SCM_RIGHTS` 传 fd，TCP 中继无法携带文件描述符。**
+跨 VM 边界只能走 virtio-gpu 的 blob 资源通道。记下来，省得下次再踩。

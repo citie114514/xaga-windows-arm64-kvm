@@ -361,6 +361,108 @@ adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
 
 ---
 
+## GPU 加速（KVM 路线）
+
+> 完整记录：[`docs/10-kvm-arm64-venus.md`](docs/10-kvm-arm64-venus.md) ·
+> [`gpu/STATUS.md`](gpu/STATUS.md) ·
+> [`gpu/FINDING-venus-mali-import-fix.md`](gpu/FINDING-venus-mali-import-fix.md)
+>
+> 本节只讲 **KVM 路线**。TCG 路线另开仓库。
+
+### 现在能用的
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| guest 内 OpenGL 硬件加速 | ✅ 可用 | `GL_RENDERER = virgl (Mali-G610 MC6)`，glmark2 **412 分**，比软渲染快 25–100× |
+| guest 内 Vulkan（venus）设备枚举 | ✅ 可用 | `Virtio-GPU Venus (Mali-G610 MC6)` / api 1.4.307 / `DRIVER_ID_MESA_VENUS` |
+| Vulkan 设备内存分配 | ✅ 已通（2026-12-11） | `vkAllocateMemory` 返回 `VK_SUCCESS` |
+| Vulkan 内存映射 | ❌ 待修 | 宿主报 `vkr: mem is not exportable`，`RESOURCE_MAP_BLOB` → 0x1200 |
+| DXVK | ⏳ 未开始 | 依赖上面两项 |
+
+### 关键认知：Mali 不能「导出」，但能「导入」
+
+本机厂商 Mali 驱动的 `VkExternalMemoryProperties` 报 dma_buf **features = 0x4（仅可导入）**，
+opaque fd 什么都不报 —— 它**不能导出任何内存**。
+
+所以宿主渲染器不能指望驱动给 fd，必须**自己从 `/dev/dma_heap/*` 分配 dma-buf，再导入给驱动**：
+
+```
+open("/dev/dma_heap/system-uncached") → DMA_HEAP_IOCTL_ALLOC → fd
+   → vkAllocateMemory(VkImportMemoryFdInfoKHR{DMA_BUF, fd}) → 成功
+```
+
+设备实测（`gpu/releases/dmabuf_import_test.c`，**不需要 root**）：
+
+```
+device: Mali-G610 MC6  api=1.4.363
+features: geometryShader=1 fillModeNonSolid=1 multiViewport=1
+          shaderClipDistance=1 shaderCullDistance=1
+          robustBufferAccess=1 dualSrcBlend=1 textureCompressionBC=1
+heap system / system-uncached / mtk_mm / mtk_mm-uncached → 四个全部 import + map 成功
+```
+
+heap 选择（写进补丁的逻辑）：
+
+| 内存类型 | heap | 原因 |
+|---|---|---|
+| `HOST_CACHED` 且非 `HOST_COHERENT` | `system` | WSI 软件路径要 CPU 回读帧，缓存堆快约一个数量级 |
+| `HOST_COHERENT` | `system-uncached` | guest 映射后不做 `DMA_BUF_IOCTL_SYNC`，缓存堆会出缓存行级撕裂 |
+| 回退 | `mtk_mm-uncached` → `mtk_mm` | 联发科机型专属 heap |
+
+### 自己构建宿主渲染器（不需要 WSL）
+
+```bash
+bash gpu/scripts/build-virgl-venus-android-win.sh
+```
+
+需要 Windows 侧的 Android NDK r27.x + meson + ninja + git + python3。
+产物三个文件，推到手机 `/data/local/tmp/venus2/` 即可，**不用重编 QEMU** ——
+QEMU 的 virglrenderer 是外挂进程，换 `libvirglrenderer.so` 和 `virgl_render_server` 就够了。
+
+源码改动与踩坑说明：[`gpu/virgl-venus-android/README.md`](gpu/virgl-venus-android/README.md)
+
+### 启动
+
+```bash
+# 宿主侧（root 只用于启动渲染器；Vulkan 与 dma_buf 本身不需要 root）
+adb shell su -c 'sh /data/local/tmp/boot-venus-fix.sh 256M'
+
+# guest 侧 —— 注意 /dev/dri/renderD128 是 root:render，普通用户要 sudo
+sudo env VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json \
+         VN_PERF=no_fence_feedback \
+         vulkaninfo --summary
+```
+
+两个必须的环境变量：
+
+- `RENDER_SERVER_EXEC_PATH=/data/local/tmp/venus2/virgl_render_server`
+  —— venus proxy 默认 fork `/libexec/virgl_render_server`，Android 上没有这个路径，会静默失败
+- `VN_PERF=no_fence_feedback` —— 不加会卡在 ring seqno 等待
+
+### 已知限制（不粉饰）
+
+- **`vkMapMemory` 仍失败**：guest 那次走了 `VkImportMemoryResourceInfoMESA` 路径，
+  导致 `valid_fd_types` 为 0。见 FINDING 文档 §5.1。
+- **映射失败会把 guest 打死**（`kvm run failed Bad address`）。稳定性问题，未修。
+- **`vkmark` 没出过分**。需要 DRI3 做 present，Xvfb 没有；`MESA_VK_WSI_DEBUG=sw` 能绕开检查，
+  但在映射修好前会卡在提交上。
+- **vtest 走网络已被证伪**：vtest 用 `SCM_RIGHTS` 传 fd，TCP 中继带不了文件描述符
+  （`MESA-VIRTIO: invalid cmsghdr`）。跨 VM 边界只能走 virtio-gpu blob。
+
+### Windows guest + DXVK 的下一步
+
+Windows ARM64 guest 要拿到 Vulkan，需要 virtio-gpu 的 **WDDM 2.0 渲染驱动**：
+
+| 组件 | 来源 |
+|---|---|
+| `viogpu3d`（WDDM 2.0 KMD + Venus ICD） | [`arehnman/yttrium-virtio-gpu`](https://github.com/arehnman/yttrium-virtio-gpu/releases) 的 ARM64 发布包 |
+| 备选预编译包 | [`milesbuckton/kvm-guest-drivers-windows`](https://github.com/milesbuckton/kvm-guest-drivers-windows) |
+| 上游 PR | [virtio-win#1753](https://github.com/virtio-win/kvm-guest-drivers-windows/pull/1753)（作者实测 Windows 11 ARM64 guest 桌面/DWM 跑在 Venus 上） |
+
+顺序：先修好宿主侧映射 → 再装 `viogpu3d` 让 Windows 拿到 Venus 设备 → 最后才谈 DXVK。
+
+---
+
 ## 目录导航
 
 | 文件 | 内容 |

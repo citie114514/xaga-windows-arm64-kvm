@@ -1,6 +1,6 @@
 # GPU 加速进度（诚实版）
 
-> 最后更新：**2026-12-10**（上一版 2026-12-07）
+> 最后更新：**2026-12-11**（上一版 2026-12-10）
 >
 > **本文严格区分「已实测」与「待验证」。** 写代码很容易，把没验证的说成验证过才是害人。
 
@@ -8,10 +8,16 @@
 
 ## 一句话现状
 
-**三条路线，两条已通：**
+**三条路线，两条已通，第三条的地基已打通：**
 - **Vulkan + root**（PanVK）→ ✅ vkcube 跑过
-- **OpenGL + 无 root**（厂商 Mali + vrend）→ ✅ **2026-12-10 新打通**，有桌面、有跑分、有截图
-- **Vulkan + 无 root**（厂商 Mali + venus）→ ❌ 被厂商驱动的 dma_buf 限制堵死
+- **OpenGL + 无 root**（厂商 Mali + vrend）→ ✅ **2026-12-10 打通**，有桌面、有跑分、有截图
+- **Vulkan + 无 root**（厂商 Mali + venus）→ 🟡 **2026-12-11 推翻旧结论**：不是「堵死」，
+  而是「宿主自己分配 dma-buf 再导入」。分配已通，映射仍断（详见下方与
+  [`FINDING-venus-mali-import-fix.md`](FINDING-venus-mali-import-fix.md)）
+
+> ⚠️ **2026-12-11 更正**：本文件上一版断言「厂商 Mali 不能导出 dma-buf ⇒ 路线 ③ 堵死」。
+> 这个推论**不成立** —— 不能导出不等于不能用，宿主可以从 `/dev/dma_heap/*` 自己分配再导入。
+> 已在设备上实测通过（root 与非 root 均可）。
 
 ---
 
@@ -20,22 +26,32 @@
 | | **① Vulkan + root** | **② OpenGL + 无 root** | **③ Vulkan + 无 root** |
 |---|---|---|---|
 | 宿主 GPU 驱动 | PanVK（Mesa 开源，需 `/dev/mali0`） | 厂商 Mali（`libGLES_mali.so`） | 厂商 Mali |
-| 需要 root | **是** | **否** | 否 |
+| 需要 root | **是** | **否** | **否**（实测确认） |
 | 渲染后端 | venus → PanVK | vrend → EGL → Mali GLES | venus → Mali |
-| guest API | Vulkan 1.1.177 | **GL 2.1 / GLES 3.1** | Vulkan（目标） |
-| 状态 | ✅ **已通**（2026-12-07） | ✅ **已通**（2026-12-10） | ❌ 堵死 |
-| 证据 | `vkcube: Selected GPU 0: Virtio-GPU Venus (Mali-G610 MC6)` | glmark2 **412 分**、A/B 快 25–100×、neverball 渲染正常 | — |
+| guest API | Vulkan 1.1.177 | **GL 2.1 / GLES 3.1** | Vulkan 1.4.307（枚举已通） |
+| 状态 | ✅ **已通**（2026-12-07） | ✅ **已通**（2026-12-10） | 🟡 **分配已通 / 映射待修**（2026-12-11） |
+| 证据 | `vkcube: Selected GPU 0: Virtio-GPU Venus (Mali-G610 MC6)` | glmark2 **412 分**、A/B 快 25–100×、neverball 渲染正常 | `vkAllocateMemory` 成功；`vkMapMemory` 仍失败 |
 | 能跑 | Vulkan 应用 | GL/GLES 应用、老游戏、wined3d D3D9 | — |
-| DXVK | 受限于 apiVersion 1.1 | 不适用 | 本可，但路堵了 |
+| DXVK | 受限于 apiVersion 1.1 | 不适用 | 待映射修好后可评估 |
 
-**为什么 ③ 堵死**：厂商 Mali 驱动**只能 import dma-buf，不能 export**
-（`features=0x4` 只有 DEDICATED_ONLY，`exportFromImported=0x0`）。
-venus 需要宿主提供 GPU 可导入的 buffer，三条子路径全断：
-- DMABUF 导出 → 驱动不支持
-- OPAQUE 导出 → 需要 `-Dminigbm_allocation=true`，Android 没 gbm
-- AHB 外部分配 → 分配成功但 Mali 拒绝导入（`vkAllocateMemory` 返回 -2）
+**关于 ③ 的正确认识（2026-12-11 更正）**：
+厂商 Mali 驱动确实**只能 import dma-buf，不能 export**（`features=0x4`）。
+但正确的解法不是「想办法让它导出」，而是**宿主自己从 `/dev/dma_heap/*` 分配 dma-buf，再导入给它**
+—— 这正是 DroidDeck / MaliBridge 在 Mali 上跑 DXVK 的做法。
 
-而 PanVK advertise 了 `VK_EXT_external_memory_dma_buf`，**能导出** —— 这就是 ① 能通而 ③ 不通的根本原因。
+实测（`gpu/releases/dmabuf_import_test.c`，**普通 shell 用户，无 root**）：
+
+```
+device: Mali-G610 MC6  api=1.4.363
+features: geometryShader=1 fillModeNonSolid=1 multiViewport=1
+          shaderClipDistance=1 shaderCullDistance=1
+          robustBufferAccess=1 dualSrcBlend=1 textureCompressionBC=1
+heap system / system-uncached / mtk_mm / mtk_mm-uncached
+  → import VK_SUCCESS + map VK_SUCCESS（四个全部）
+```
+
+顺带更正另一处旧读数：早先记录的「厂商 Mali api 1.1.177 / `features=0x4`」是**探针 bug**
+（`VkPhysicalDeviceProperties` 只声明了 6 个字段，驱动写越界）。真值是 **Vulkan 1.4.363，DXVK 要的 9 项特性全齐**。
 
 ---
 
@@ -179,21 +195,61 @@ GLSL ES 3.10, 200 个扩展
 
 ---
 
+## 路线 ③ 进展（2026-12-11）
+
+完整记录见 [`FINDING-venus-mali-import-fix.md`](FINDING-venus-mali-import-fix.md)。要点：
+
+| 项 | 结果 |
+|---|---|
+| dma_buf 导入可行性（无 root） | ✅ 四个 heap 全通（`system` / `system-uncached` / `mtk_mm` / `mtk_mm-uncached`） |
+| 宿主渲染器重编（无 WSL，Windows NDK） | ✅ `libvirglrenderer.so` / `virgl_render_server` / `virgl_test_server` 全部产出 |
+| dma-heap 分配补丁 | ✅ 写入 `vkr_device_memory.c`，见 [`virgl-venus-android/`](virgl-venus-android/) |
+| guest venus 枚举 | ✅ `Virtio-GPU Venus (Mali-G610 MC6)` / api 1.4.307 / `DRIVER_ID_MESA_VENUS` |
+| **`vkAllocateMemory`** | ✅ **成功**（这就是此前一直失败的那一步） |
+| `vkMapMemory` | ❌ 宿主报 `vkr: mem is not exportable`，`RESOURCE_MAP_BLOB` 返回 0x1200 |
+| guest 稳定性 | ❌ 映射失败后 guest 内核崩（`kvm run failed Bad address`），未修 |
+| `vkmark` 分数 | ❌ 未取得（映射未通 + WSI 需要 DRI3） |
+
+venus 命令流对比（QEMU 侧统计）：
+
+| 命令 | 旧渲染器 | 新渲染器 |
+|---|---|---|
+| `RESOURCE_CREATE_BLOB` (0x10a) | 0 | 1 |
+| `CTX_CREATE` (0x203) | 0 | 1 |
+| `RESOURCE_MAP_BLOB` (0x10c) | 0 | 4 |
+| `SUBMIT_3D` (0x207) | 0 | 6 |
+
+**下一步**：修 `valid_fd_types == 0`（guest 走了 `VkImportMemoryResourceInfoMESA` 路径），
+再修映射失败的崩溃路径，然后才是 `vkmark` 出分。
+
+另外已证伪一条路：**vtest 走 TCP 中继不可行**（`MESA-VIRTIO: invalid cmsghdr`）——
+vtest 用 `SCM_RIGHTS` 传 fd，跨 VM 边界传不了文件描述符。跨 VM 只能走 virtio-gpu blob。
+
+---
+
 ## 目录
 
 ```
 gpu/
 ├── STATUS.md                       本文件（总状态）
 ├── README.md                       路线总览
-├── FINDING-virgl-vrend-works.md    ★ 路线② 完整记录（新）
-├── FINDING-venus-proxy-fd.md       ★ 路线③ 为何堵死（完整因果链）
+├── FINDING-virgl-vrend-works.md    ★ 路线② 完整记录
+├── FINDING-venus-mali-import-fix.md ★★ 路线③ 真因与修复（2026-12-11 新）
+├── FINDING-venus-proxy-fd.md       路线③ 早期因果链（部分结论已被上面更正）
 ├── FINDING-venus-*.md              路线①/③ 的过程记录
 ├── FINDING-kvm-*.md                KVM 相关
-├── patches/                        38 个可重放补丁
+├── virgl-venus-android/            ★ venus-only virglrenderer 的源码改动与构建说明（新）
+├── patches/                        39 个可重放补丁
 ├── scripts/
-│   ├── start-gpu-vm.sh             ★ 路线② 一键启动（新）
-│   ├── boot-virgl-kvm.sh           ★ 路线② 启动脚本（新）
-│   ├── boot-venus-kvm.sh           路线①/③ 启动脚本
+│   ├── build-virgl-venus-android-win.sh ★ Windows NDK 构建 venus 渲染器（新）
+│   ├── start-gpu-vm.sh             路线② 一键启动
+│   ├── boot-virgl-kvm.sh           路线② 启动脚本
+│   ├── boot-venus-fix.sh           ★ 路线③ dma_heap 修复版启动（新）
+│   ├── boot-venus-kvm.sh           路线①/③ 旧启动脚本
 │   └── vncsnap.py                  零依赖 VNC 截图工具
-└── releases/                       二进制与截图
+└── releases/
+    ├── dmabuf_import_test.c        ★ Mali dma_buf 导入验证程序（新）
+    ├── venus_memtest.c             ★ venus 内存分配/提交测试（新）
+    ├── vtcpbridge.c / vtcp2unix.py ★ vtest over TCP 中继（已证伪，留作记录）
+    └── ...                         其余二进制与截图
 ```

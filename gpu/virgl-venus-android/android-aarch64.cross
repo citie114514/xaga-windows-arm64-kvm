@@ -1,0 +1,15 @@
+[binaries]
+c = 'D:/android-ndk-r27b/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android29-clang.cmd'
+cpp = 'D:/android-ndk-r27b/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android29-clang++.cmd'
+ar = 'D:/android-ndk-r27b/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe'
+strip = 'D:/android-ndk-r27b/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe'
+ranlib = 'D:/android-ndk-r27b/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ranlib.exe'
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+
+[properties]
+needs_exe_wrapper = true
