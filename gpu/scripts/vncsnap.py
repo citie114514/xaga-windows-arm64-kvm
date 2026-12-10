@@ -97,8 +97,8 @@ def main():
             for col in range(rw):
                 p = base + col * 4
                 # 我们请求的是 big-endian 32bpp，按字节顺序取 RGB
-                # 大端 32bpp: [unused][R][G][B]
-                canvas[y + row][x + col] = (data[p + 1], data[p + 2], data[p + 3])
+                # 大端 32bpp, shifts R=16 G=8 B=0: 字节序是 [R][G][B][unused]
+                canvas[y + row][x + col] = (data[p], data[p + 1], data[p + 2])
 
     rows = []
     for row in canvas:
