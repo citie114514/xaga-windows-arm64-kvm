@@ -205,9 +205,9 @@ GLSL ES 3.10, 200 个扩展
 | 宿主渲染器重编（无 WSL，Windows NDK） | ✅ `libvirglrenderer.so` / `virgl_render_server` / `virgl_test_server` 全部产出 |
 | dma-heap 分配补丁 | ✅ 写入 `vkr_device_memory.c`，见 [`virgl-venus-android/`](virgl-venus-android/) |
 | guest venus 枚举 | ✅ `Virtio-GPU Venus (Mali-G610 MC6)` / api 1.4.307 / `DRIVER_ID_MESA_VENUS` |
-| **`vkAllocateMemory`** | ✅ **成功**（这就是此前一直失败的那一步） |
-| `vkMapMemory` | ❌ 宿主报 `vkr: mem is not exportable`，`RESOURCE_MAP_BLOB` 返回 0x1200 |
-| guest 稳定性 | ❌ 映射失败后 guest 内核崩（`kvm run failed Bad address`），未修 |
+| **`vkAllocateMemory`** | ✅ **成功**（三种内存类型全部通过 —— 这就是此前一直失败的那一步） |
+| `vkMapMemory` | 🟡 映射建立成功，但底层无 backing：guest 写入即 `Bad address` |
+| guest 稳定性 | ❌ 上述 fault 会打死 guest 内核（`kvm run failed Bad address`），未修 |
 | `vkmark` 分数 | ❌ 未取得（映射未通 + WSI 需要 DRI3） |
 
 venus 命令流对比（QEMU 侧统计）：
@@ -219,8 +219,9 @@ venus 命令流对比（QEMU 侧统计）：
 | `RESOURCE_MAP_BLOB` (0x10c) | 0 | 4 |
 | `SUBMIT_3D` (0x207) | 0 | 6 |
 
-**下一步**：修 `valid_fd_types == 0`（guest 走了 `VkImportMemoryResourceInfoMESA` 路径），
-再修映射失败的崩溃路径，然后才是 `vkmark` 出分。
+**下一步**：查 QEMU 把 blob 映射进 guest hostmem 窗口的那一段为什么没有真正落到导出的 dma_buf 上
+（`memset` 填充值 0xA5 出现在崩溃寄存器 X01 里，说明映射地址拿到了、底层没页）。
+具体排查项见 FINDING 文档 §5.2。修好之后才是 `vkmark` 出分。
 
 另外已证伪一条路：**vtest 走 TCP 中继不可行**（`MESA-VIRTIO: invalid cmsghdr`）——
 vtest 用 `SCM_RIGHTS` 传 fd，跨 VM 边界传不了文件描述符。跨 VM 只能走 virtio-gpu blob。

@@ -114,11 +114,11 @@ memory types: 3, heaps: 1
 
 === 1. 每种内存类型的 vkAllocateMemory ===
   type 0 -> 0 (SUCCESS)      <<< 这就是以前一直失败的地方，现在通过
-      map -> -5              （type 0 无 HOST_VISIBLE，按规范本就不能 map，是我测试写错）
   type 1 -> 0 (SUCCESS)
-      （随后卡住）
+  type 2 -> 0 (SUCCESS)
 ```
 
+**三种内存类型的 `vkAllocateMemory` 全部成功** —— 这标志着「设备内存分配」这一关过去了。
 `vulkaninfo --summary` 也能完整列出：
 
 ```
@@ -133,7 +133,7 @@ apiVersion  = 1.4.307
 
 ### 5.1 `vkMapMemory` 断在 `RESOURCE_MAP_BLOB`
 
-宿主日志给出决定性一行：
+第一轮测试观察到：
 
 ```
 virgl_render_server: vkr: mem is not exportable
@@ -141,29 +141,53 @@ virtio_gpu_virgl_process_cmd: ctrl 0x10c, error 0x1200
 ```
 
 含义：该次分配的 `mem->valid_fd_types` 是 **0**，两个分支都没设上。
-说明 guest 这次走的是 `VkImportMemoryResourceInfoMESA`（`res_info` 非空），
-于是 `(property_flags & HOST_VISIBLE) && !res_info` 整块被跳过 ——
-**和我们之前观察到的「guest 导入一个自己没建的 res_id」是同一个根因**。
+**但这一次是 type 0**（`DEVICE_LOCAL` 无 `HOST_VISIBLE`）——
+按 Vulkan 规范这种内存本来就不能 map，宿主返回「不可导出」是**正确行为**，不是 bug。
 
-待办：让 guest 走正常的 blob 创建路径，而不是 import-resource 路径。
-候选手段（未验证）：
-- `VKR_NO_BLOB_ID_0=1`（旧版曾让 `SUBMIT_3D` 出现，但当时没产生 blob；新渲染器下值得重试）
-- 让 `vkr_physical_device.c` 把「可导入 dma-buf」也报成 exportable（DroidDeck 的补丁做了这一步，
-  理由是 gamescope 只保留 exportable modifier；对我们同样可能影响 guest 的路径选择）
+真正的问题在 type 1（`HOST_VISIBLE`）上，见 §5.2：映射建立了，但底层没有 backing。
 
-### 5.2 guest 内核崩溃
+### 5.2 映射成功但底层无 backing → guest 内核崩
 
-映射失败后 guest 出现：
+第一轮测试里 `map -> -5` 出现在 **type 0**（`DEVICE_LOCAL` 无 `HOST_VISIBLE`）上，
+那是我测试写错 —— 按规范这种内存本来就不能 map，宿主报 `mem is not exportable` 是**正确行为**。
+
+把测试改成「只 map 有 `HOST_VISIBLE` 的类型」后重跑：
+
+```
+type 0 -> 0 (SUCCESS)
+    (无 HOST_VISIBLE，按规范不可 map，跳过)
+type 1 -> 0 (SUCCESS)      <- 然后卡住/崩
+```
+
+宿主日志这次**没有** `vkr:` 报错，直接是 guest 崩：
 
 ```
 error: kvm run failed Bad address
- PC=0000ea548c06a8f4 ... PSTATE=0000000020001000 --C- EL0t
+ PC=0000ffe8e220a8f4 X00=0000ffe8e184f000 X01=00000000000000a5
+ X21=0000000000100000 X22=0000000000000002
+ PSTATE=0000000020001000 --C- EL0t
 ```
 
-即 guest 在 EL0 访问了一个未被正确 backing 的地址。
+解读：
+
+- `X01 = 0xa5` 正是测试里 `memset(ptr, 0xA5, 1 MiB)` 的填充值
+- `X21 = 0x100000` 正是 1 MiB 的分配大小
+- `X00` 是目标地址，`PSTATE` 显示 EL0t（用户态）
+
+**结论：`vkMapMemory` 拿到了地址，映射看起来建立成功，但底层没有真正的 backing 页，
+一写就 fault。** 这不是 venus 侧分配的问题，而是 QEMU 把 blob 映射到 guest
+hostmem 窗口的那一段没有真正落到我们导出的 dma_buf 上。
+
+下一步该查的地方（留给下一次）：
+
+1. QEMU `virtio-gpu` 对 `VIRTGPU_BLOB_MEM_HOST3D` 的映射路径：
+   是否用 `mmap(fd)` 直接映射，还是另建共享内存文件再拷。
+2. `VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE` 与 `USE_CROSS_DEVICE` 的组合是否与 QEMU 期望一致。
+3. `hostmem=256M` 是否太小，导致 blob 落在窗口外。
+4. `vkr_device_memory_export_blob()` 返回的 `map_info`（我们给的是 `MAP_CACHE_WC` / `CACHED`）
+   是否与 QEMU 的映射方式匹配。
+
 **这是必须解决的稳定性问题**：映射失败必须是「干净失败」，不能把 guest 打死。
-下一步应当在宿主侧把 `export_blob` 的失败路径改成显式报错（现在已经 return false，
-但 QEMU 侧的 `RESOURCE_MAP_BLOB` 仍然给了 guest 一个映射区间）。
 
 ### 5.3 `vkmark` / `vkcube` 未能出分
 

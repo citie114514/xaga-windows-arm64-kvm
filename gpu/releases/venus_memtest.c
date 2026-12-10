@@ -83,6 +83,12 @@ int main(void) {
       printf("  type %u -> %d (%s)\n", t, r, vkres(r));
       if (r == VK_SUCCESS) {
          ok_types++;
+         /* 只有 HOST_VISIBLE 的内存才能 map；DEVICE_LOCAL-only 的类型跳过 */
+         if (!(mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+            printf("      (无 HOST_VISIBLE，按规范不可 map，跳过)\n");
+            vkFreeMemory(dev, mem, NULL);
+            continue;
+         }
          void *ptr = NULL;
          VkResult mr = vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, &ptr);
          if (mr == VK_SUCCESS) {
