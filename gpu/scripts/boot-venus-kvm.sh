@@ -32,6 +32,11 @@ export VKR_ALLOW_ZERO_SIZE_FD=1
 # 0021: 绕开 ctx socket 被误关的问题
 # 0021 无效（proxy_socket.c 没编进 render server），改用 0022
 export VKR_RENDER_SOCKET_DUP=1
+# 0026: AHB 按 OPAQUE 导入 + 让 OPAQUE 出现在 valid_fd_types
+# OPAQUE 需要 minigbm_allocation=true，当前构建没开，会报
+# "minigbm_allocation is not enabled" 并让 context 变 fatal
+# export VKR_AHB_OPAQUE=1
+# export VKR_PREFER_OPAQUE=1
 # 系统 Mali 原生支持 dma_buf 导出，跳过 AHB（AHB 的 fd 不支持 lseek）
 # AHB 是必需的：Android 没有 gbm，且 Mali 的 is_dma_buf_fd_export_supported 为假
 # 真正的修法是不看 lseek 的尺寸（0011），而不是绕开 AHB

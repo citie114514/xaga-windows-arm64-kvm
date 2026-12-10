@@ -313,3 +313,42 @@ stdin 已经被关掉了**。
 2. 在 `vkr_device_memory_export_blob()` 的 DMABUF 分支里，打印
    `vkGetMemoryFdKHR` 返回的 fd 和 `fcntl` 结果，确认 res=6 那次
    到底是「返回 0 但随后被关」还是「根本没走到 GetMemoryFdKHR」。
+
+---
+
+## 0026 的否定结果（19:40）：OPAQUE 需要 minigbm，当前构建没开
+
+按「走 OPAQUE + hostmem 窗口」的思路加了 0026（AHB 按 OPAQUE_FD 导入 +
+让 OPAQUE 出现在 valid_fd_types），配合 `VKR_PREFER_OPAQUE=1` 实测：
+
+```
+vkr: minigbm_allocation is not enabled
+vkr: failed to look up object 8 of type 8
+vkr: vkBindBufferMemory2 resulted in CS error
+vkr: ring_submit_cmd: vn_dispatch_command failed
+vkr: submit_cmd: early bail due to fatal decoder state
+```
+
+context 直接变 fatal，比原来更糟。原因很清楚：
+
+**OPAQUE 那条路在 virglrenderer 里要求 `ENABLE_GBM_ALLOCATION`
+（meson `-Dminigbm_allocation=true`）**，而我们的构建是关的
+（Android 上没有 gbm，当初正是因为这个才写了 0001 的 AHB 分配器）。
+
+所以三条路各自的真实约束是：
+
+| 路径 | 前提 | 在 xaga 上的状态 |
+|---|---|---|
+| DMABUF 导出 | 厂商驱动要能导出 dma_buf | ❌ Mali `features=0x4`，不能导出 |
+| OPAQUE 导出 | 要 `minigbm_allocation=true` | ❌ 当前构建没开 |
+| AHB 外部分配（0001） | 只能配 DMABUF 导出 | ⚠️ fd 能发出去，但 guest mmap 不了 |
+
+### 结论：要么开 minigbm，要么自己实现 OPAQUE 的映射
+
+最直接的下一步是 **把 virglrenderer 用 `-Dminigbm_allocation=true` 重编**，
+并给 Android 提供 minigbm（`libminigbm` 或 gralloc 的 gbm 实现）。
+这样 OPAQUE 路径才能真正跑起来，blob 通过 hostmem PCI 窗口映射，
+不依赖 fd 能不能 mmap —— 这正是 Android 上 venus 的设计路径。
+
+（旁注：`VKR_RENDER_SOCKET_DUP=1` 目前还开着，它本身没坏处，
+但既然 EBADF 已由 0025 从根上消除，可以关掉以贴近上游行为。）
