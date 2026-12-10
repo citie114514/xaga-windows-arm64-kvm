@@ -156,3 +156,54 @@ logcat 里却没有任何 venus 初始化日志。
 说明当前构建里 venus 初始化是坏的 —— 需要下一步排查。**
 最可疑的是 0025–0037 这批改动里某个影响了 venus 初始化路径
 （尤其 0030 在 `main()` 里加了 `ensure_std_fds()`）。
+
+---
+
+## ⚠️ 重要更正（2026-12-10 22:2x）：`VK_ICD_FILENAMES` 其实生效
+
+本文前面写「生产版 Android 的 loader 忽略 `VK_ICD_FILENAMES`」—— **这是错的**。
+
+### 真凶是我自己手写的 ICD json 用了相对路径
+
+我写的是：
+
+```json
+{ "ICD": { "library_path": "./libvulkan_panfrost.so" } }
+```
+
+设备上原本那份（`/data/local/tmp/gpu/panvk.json`，2026-12-07 留下的）是：
+
+```json
+{ "ICD": { "library_path": "/data/local/tmp/gpu/libvulkan_panfrost.so" } }
+```
+
+用绝对路径那份测：
+
+```
+$ VK_ICD_FILENAMES=/data/local/tmp/gpu/panvk.json vkprobe
+loaded: libvulkan.so
+GPU0: name=Mali-G610 MC6  api=1.4.363  vendor=0x13b5 device=0xa8670000
+```
+
+**`api=1.4.363` = PanVK，加载成功了。**
+
+相对路径被静默忽略（loader 解析不到就不加载这个 ICD，也不报错），
+所以探针一直报厂商驱动的 `api=1.1.177` —— 我据此得出了「变量被忽略」的错误结论。
+
+### 所以正确做法就是最简单的那个
+
+```sh
+export VK_ICD_FILENAMES=/data/local/tmp/venus/panvk/panvk.json   # json 里写绝对路径
+export RENDER_SERVER_EXEC_PATH=/data/local/tmp/venus/virgl_render_server
+```
+
+**不需要 mount namespace，不需要 bind mount。**
+`scripts/render-server-panvk.sh` 那套包装是多余的，可以不用。
+
+### 教训
+
+ICD json 里的 `library_path` **必须写绝对路径**。写相对路径不会报错，
+只会静默不加载 —— 而失败现象（回落到厂商驱动）看起来就像「变量没生效」。
+
+这条和之前那次「VNC 截图误判渲染 bug」是同一类错误：
+**工具没按预期工作时，先怀疑工具，不要急着怀疑被测对象。**
