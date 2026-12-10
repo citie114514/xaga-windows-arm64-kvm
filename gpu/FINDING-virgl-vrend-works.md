@@ -1,0 +1,138 @@
+# ✅ 3D 加速跑通了 —— virgl(vrend) + Mali GLES
+
+> 2026-12-10 20:5x。**这是本项目第一个真正可用的 GPU 加速路径。**
+> 不是 venus（那条路被 Mali 的 dma_buf 限制堵死），而是 **vrend + GLES**。
+
+---
+
+## 结果
+
+guest（Ubuntu 25.10 / Mesa 25.2.8 / 内核 6.17，KVM 启动 6.83 秒）：
+
+```
+surfaceless display = 0xc2e39c4db2b0
+EGL version: 1.5
+EGL vendor : Mesa Project
+EGL client : OpenGL OpenGL_ES
+GL_VENDOR   : Mesa
+GL_RENDERER : virgl (Mali-G610 MC6)          ← 真 GPU
+GL_VERSION  : OpenGL ES 3.1 Mesa 25.2.8
+glClear -> err=0x0                            ← 真画了，无错误
+```
+
+宿主侧确认驱动被加载：
+
+```
+/vendor/lib64/egl/mt6895/libGLES_mali.so      ← 原厂 Mali GLES
+```
+
+**完整链路**：
+
+```
+guest GL 应用
+  → Mesa virgl 驱动
+    → virtio-gpu（+virgl）
+      → QEMU virglrenderer vrend
+        → EGL（Android libEGL → Mali）
+          → Mali-G610 MC6
+```
+
+---
+
+## 为什么是 vrend 而不是 venus
+
+之前一直在攻 venus（Vulkan 直通），但 Mali 专有驱动在这个场景下有三条死路：
+
+| venus 需要的东西 | Mali 的实际情况 |
+|---|---|
+| 导出 dma_buf | ❌ `features=0x4`，只有 DEDICATED_ONLY，不支持导出 |
+| 导出 OPAQUE fd | ❌ 需要 `-Dminigbm_allocation=true`，Android 没有 gbm |
+| 导入 gralloc 缓冲 | ❌ AHB 分配成功但 `vkAllocateMemory` 返回 -2 |
+
+而 **GLES 是 Mali 的主力路径**，原厂驱动对它的支持最完整 —— 走 vrend 反而绕开了全部限制。
+
+---
+
+## 关键改动：让 vrend 的 EGL 在 Android 上编进来
+
+失败现象：
+
+```
+EGL is not supported on this platform
+failed to initialize vrend winsys
+```
+
+根因在 `virglrenderer/meson.build`：
+
+```meson
+have_egl = gbm_dep.found() and cc.has_header('sys/mman.h', ...)
+```
+
+**它把「有 EGL」和「有 gbm」绑死了。** Android 有 `libEGL.so`（原厂实现）但**没有 gbm**，
+于是 `HAVE_EPOXY_EGL_H` 永远不定义，vrend 的 EGL 路径根本编不进去。
+
+修法（两处）：
+
+```meson
+# 1) EGL 的存在性不再依赖 gbm
+have_egl = (gbm_dep.found() or cc.has_header('android/log.h')) and cc.has_header('sys/mman.h', ...)
+
+# 2) ENABLE_GBM 仍然只看 gbm 本身（否则会去找 gbm.h 编译失败）
+conf_data.set('ENABLE_GBM', gbm_dep.found())
+```
+
+改完之后 `HAVE_EPOXY_EGL_H` 定义成功，vrend 初始化通过。
+
+---
+
+## guest 侧还需要一个东西：surfaceless 平台
+
+无头 guest 没有 X/Wayland，`eglGetDisplay(EGL_DEFAULT_DISPLAY)` 会返回
+`EGL_NOT_INITIALIZED (0x3001)`。必须用：
+
+```c
+eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA /* 0x31DD */,
+                         EGL_DEFAULT_DISPLAY, NULL);
+```
+
+（Mesa 的 `EGL_MESA_platform_surfaceless`）
+
+---
+
+## 复现步骤
+
+```bash
+# 1. 宿主：用 vrend 启动（venus=off，不设 NO_VREND）
+adb shell su -c 'sh /data/local/tmp/boot-virgl-kvm.sh'
+adb forward tcp:2234 tcp:2234
+
+# 2. guest：装 GL 相关包
+sudo apt-get install -y libgl1-mesa-dri libegl1 libgles2 libegl-dev libgles-dev
+
+# 3. guest：编译运行测试
+gcc -O2 -o egltest2 egltest2.c -lEGL -lGLESv2
+sudo ./egltest2
+```
+
+脚本：`gpu/scripts/boot-virgl-kvm.sh`，测试源码：`gpu/releases/egltest2.c`
+
+---
+
+## 与 venus 路线的取舍
+
+| | vrend + GLES（现在） | venus（Vulkan） |
+|---|---|---|
+| 状态 | ✅ **可用** | ❌ 被 Mali dma_buf 限制堵死 |
+| API | OpenGL / OpenGL ES 3.1 | Vulkan 1.1 |
+| 能跑 | GL 应用、wined3d(D3D9)、老游戏 | DXVK(D3D11)、Vulkan 应用 |
+| 启动 | KVM 6.83 秒 | 同 |
+
+**venus 仍值得再试一次**（上 minigbm），但 vrend 这条路已经能交付实际价值。
+
+---
+
+## 下一步
+
+1. 跑一个真负载（glmark2 / 自写三角形/纹理）确认稳定性和性能
+2. 在 guest 里装 Wine + wined3d，试 D3D9 应用
+3. 如果要 Vulkan/DXVK，还得回头上 minigbm 攻 venus
