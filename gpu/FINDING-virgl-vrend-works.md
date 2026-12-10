@@ -245,3 +245,54 @@ $ sudo glmark2-es2-drm --size 320x240 -b :duration=2
 
 这是最硬的证据：同一个 guest、同一个基准、同一个分辨率，
 只有渲染后端不同 —— 加速是真的，不是配置错觉。
+
+---
+
+## 可视桌面 + 硬件加速（最终验证）
+
+### Xorg + modesetting 直接驱动 virtio-gpu
+
+```bash
+sudo Xorg :0 -noreset -nolisten tcp
+DISPLAY=:0 glxinfo -B
+```
+
+```
+Device: virgl (Mali-G610 MC6) (0x1010)
+OpenGL renderer string: virgl (Mali-G610 MC6)
+```
+
+**X 下的 GL 也走 virgl 到 Mali**，不是软渲染。
+
+（对照：`Xvfb` 只能用 llvmpipe —— 它不碰 DRI 设备。要硬件 GL 必须
+用 Xorg + modesetting 直接驱动 `/dev/dri/card0`。）
+
+### glxgears 真跑
+
+```
+GL_RENDERER   = virgl (Mali-G610 MC6)
+GL_VERSION    = 2.1 Mesa 25.2.8
+```
+
+### VNC 截图（`gpu/releases/guest-desktop.png`）
+
+- `x11vnc -display :0 -rfbport 5901`
+- 通过 SSH 隧道 `-L 5901:127.0.0.1:5901` 从外面连
+- 截图里三个彩色齿轮（蓝/青/品红）正常渲染，其余是 X 根窗口的蓝色
+
+**这是完整的可视证据：虚拟机里有桌面、有 VNC、GL 走的是 Mali 硬件。**
+
+### 注意：QEMU 自带的 `-vnc` 看不到 GL 画面
+
+`-display egl-headless,gl=on` 时，GL 设备的扫描输出走 EGL surface，
+QEMU 的 VNC 拿不到 → 截图全黑。所以要在 guest 里跑 `Xorg + x11vnc`，
+而不是用 QEMU 的 `-vnc`。
+
+### 截图工具
+
+`gpu/scripts/vncsnap.py` —— 一个不依赖第三方库的最小 VNC 客户端，
+连 RFB 3.8、取一帧 Raw 编码、直接写 PNG。用法：
+
+```bash
+python vncsnap.py 127.0.0.1 5901 out.png
+```

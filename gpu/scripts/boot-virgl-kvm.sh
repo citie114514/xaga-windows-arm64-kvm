@@ -57,6 +57,8 @@ setsid ./qemu-system-aarch64 \
   -device virtio-blk-pci,drive=seed,romfile= \
   -device virtio-gpu-gl-pci,romfile= \
   -display egl-headless,gl=on \
+  -vnc :0,password=off \
+  -monitor tcp:127.0.0.1:4444,server=on,wait=off \
   -netdev user,id=n0,hostfwd=tcp::2234-:22,dns=223.5.5.5 \
   -device virtio-net-pci,netdev=n0,romfile= \
   -serial file:$LOG \
