@@ -397,3 +397,73 @@ guest 和宿主的对象表就此错位。
 | 失败表现 | 静默 UNSPEC | ✅ 明确报出 CS error 和对象 id |
 
 失败点从「完全不知道发生了什么」推进到了「知道是对象表错位」。
+
+---
+
+## 0033–0037：把 AHB 这条路探到底了（结论：gralloc 缓冲 Mali 不收）
+
+这一轮连续修掉了 AHB 分配器的三个真 bug，`AHardwareBuffer_allocate`
+终于能成功，但 **Mali 仍然拒绝把它导入成 Vulkan 内存**。
+
+### 修掉的真 bug
+
+| 补丁 | 问题 | 现象 |
+|---|---|---|
+| 0033 | `width = size` 配 RGBA8888（每像素 4 字节），实际 buffer 是 `size*4` | 尺寸对不上 |
+| 0034/0035 | `GPU_COLOR_OUTPUT` 是给渲染目标用的；加 `GPU_DATA_BUFFER` 与它并存会让 gralloc 拒绝分配 | `AHB allocate failed: 1` |
+| 0036 | 数据缓冲必须用 `AHARDWAREBUFFER_FORMAT_BLOB`，配 RGBA8888 无效 | `AHB allocate failed: 1` |
+| 0037 | Mali 报 `features=0x4`（DEDICATED_ONLY），导入必须带 `VkMemoryDedicatedAllocateInfo` | 试了，仍未解决 |
+
+修完之后 AHB 侧完全正常：
+
+```
+vkr: AHB allocated 4096 bytes, fd=13, type=512   (512 = DMA_BUF)
+```
+
+### 但 Mali 还是拒收
+
+```
+vkr: vkAllocateMemory FAILED id=6 ret=-2 size=4096 type=0 vft=0x3
+```
+
+`-2` = `VK_ERROR_OUT_OF_DEVICE_MEMORY`。AHB 分配成功、fd 有效、
+专用分配信息也补了，Mali 依然不接受把这个 gralloc 缓冲按 dma_buf 导入。
+
+**判断：这是 gralloc / 厂商驱动的约束，不是 virglrenderer 能绕过的。**
+这条路（AHB 外部分配 + DMA_BUF 导入）到此为止。
+
+### 三条路的最终结论
+
+| 路径 | 结论 |
+|---|---|
+| DMABUF 导出 | ❌ Mali `features=0x4`，不支持导出 |
+| OPAQUE 导出 | ❌ 需要 `-Dminigbm_allocation=true`，当前构建没开 |
+| AHB 外部分配 + DMA_BUF 导入 | ❌ 分配成功但 Mali 拒绝导入（-2） |
+
+### 剩下唯一严肃的方向：上 minigbm
+
+`virglrenderer` 的 OPAQUE 路径要求 `ENABLE_GBM_ALLOCATION`，
+也就是要一个能用的 `gbm` 库。Android 上就是 **minigbm**
+（`android.googlesource.com/platform/external/minigbm`），
+而且需要 **MTK 后端**才能拿到 Mali 能访问的 buffer。
+
+这条路的工作量：
+1. 拉 minigbm 源码，加 MTK 后端（或复用设备上的 gralloc 实现）
+2. 交叉编译成 arm64 Android 库
+3. `meson configure -Dminigbm_allocation=true` 重编 virglrenderer
+4. 重测
+
+如果 minigbm 也拿不到 Mali 可导入的 buffer，那说明这台机器的
+Mali 驱动在 venus 场景下确实不可用，应该转向 **vrend + GLES**
+（用 Mali 的 GLES 走 virgl，服务 GL/wined3d 而不是 Vulkan/DXVK）。
+
+---
+
+## 本轮的净收益
+
+虽然 3D 还没跑起来，但：
+
+- AHB 分配器的三个真 bug 全部修掉（尺寸、usage、格式）
+- `AHardwareBuffer_allocate` 从失败变成成功
+- 三条路径的边界全部用实测数据钉死，不再有猜测空间
+- 补丁累计 37 个，全部可重放
