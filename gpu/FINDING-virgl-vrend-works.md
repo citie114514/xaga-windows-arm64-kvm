@@ -333,3 +333,41 @@ adb forward tcp:5901 tcp:5901
 # 或者抓一张图：
 python gpu/scripts/vncsnap.py 127.0.0.1 5901 shot.png
 ```
+
+---
+
+## 能力上限（glxinfo -B）
+
+```
+OpenGL vendor string: Mesa
+OpenGL renderer string: virgl (Mali-G610 MC6)
+OpenGL version string: 2.1 Mesa 25.2.8
+
+Max core profile version: 0.0        ← 没有 core profile
+Max compat profile version: 2.1
+Max GLES1 profile version: 1.1
+Max GLES[23] profile version: 3.1
+OpenGL ES profile shading language version string: OpenGL ES GLSL ES 3.10
+
+扩展数: 200
+```
+
+### 这个上限是 Mali 决定的，不是 virgl
+
+virgl 能把宿主的能力原样透上来。Mali 专有驱动提供的是 **GLES 3.1**，
+没有桌面 GL 的 core profile —— 所以 guest 里最高就是
+**GL 2.1 (compat) / GLES 3.1 / GLSL ES 3.10**。
+
+想更高只能换宿主驱动（Mesa 的 PanVK/Panfrost 能到 GL 4.x，但那要 root）。
+
+### 实际能跑什么
+
+| 能跑 | 跑不了 |
+|---|---|
+| GL 2.x 时代的游戏（大量老游戏） | GL 3.3+ / 4.x core 的游戏 |
+| GLES 2.0 / 3.1 应用 | Vulkan 应用（venus 被堵） |
+| wined3d 的 D3D9（需要 GL 2.1+） | DXVK 的 D3D11（需要 Vulkan） |
+| 模拟器前端、桌面环境 | 现代 3A |
+
+**GL 2.1 + GLES 3.1 是一个真实但不算高的天花板**，这是这台机器
+在无 root + Mali 专有驱动条件下的物理上限。
