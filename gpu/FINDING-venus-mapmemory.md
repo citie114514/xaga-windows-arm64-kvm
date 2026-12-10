@@ -94,3 +94,30 @@ guest 拿这个 fd 去 mmap，驱动按 blob_size 映射，但 fd 实际不可 m
 - **slirp 的 DNS 不通**（UDP 53 到 10.0.2.3 和 223.5.5.5 都不行），
   但 TCP NAT 正常 → 把镜像站 IP 写进 `/etc/hosts` 即可：
   `91.189.92.19 ports.ubuntu.com`
+
+---
+
+## 补一个关键区别：SHM blob 能用，device-memory blob 不能用
+
+`src/venus/vkr_context.c` 里 blob 分两条路：
+
+```c
+vkr_context_create_resource(ctx, res_id, blob_id, ...)
+{
+   if (blob_id == 0)
+      return vkr_context_create_resource_from_shm(...);        /* memfd */
+   return vkr_context_create_resource_from_device_memory(...);  /* AHB / dma_buf */
+}
+```
+
+- **`blob_id == 0` → SHM（`os_create_anonymous_file`，就是 memfd）**
+  这条能 mmap，所以 venus 的 ring 和各种控制结构正常工作 ——
+  这就是为什么 `vkCreateInstance` / `vkCreateDevice` 都成功。
+- **`blob_id != 0` → device memory（走 AHB / dma_buf）**
+  这条 mmap 失败 —— 于是任何需要设备内存的调用（`vkCreateFence`
+  内部的 reply buffer、`vkAllocateMemory` 之后的 map）全部挂掉。
+
+所以「设备创建正常但提交失败」不是玄学，是**两条 blob 路径一条通一条不通**。
+
+下一步验证用 `gpu/releases/maptest.c`：它只做「分配 → 绑定 → vkMapMemory → 写入」，
+把映射问题从 fence 里剥出来单独看，并打印所有内存类型的 HOST_VISIBLE 属性。
