@@ -274,3 +274,42 @@ assert(blob.type == VIRGL_RESOURCE_FD_SHM || blob.type == VIRGL_RESOURCE_FD_DMAB
    **不要**走 `send_reply_with_fds`，改成 `send_reply`（不带 fd），
    这样至少不会把 stdin 传出去、也不会 EBADF
 3. 给 `struct virgl_context_blob blob` 加 `= {0}` 初始化，避免未初始化值
+
+---
+
+## 0025 的效果（19:39 实测）：EBADF 消除，暴露出下一层
+
+```
+blob res=3 fd_type=2 res_fd=6 fcntl=1
+blob res=4 fd_type=2 res_fd=6 fcntl=1
+blob res=5 fd_type=0 res_fd=0 fcntl=0
+blob res=5 low fd -> dup 66          ← 低 fd 号 dup 到高位后正常发送
+blob res=6 fd_type=0 res_fd=0 fcntl=-1
+blob res=6 has no valid fd (0), reply without fd   ← 干净失败，不再 EBADF
+```
+
+- ✅ `failed to send message: Bad file descriptor` **完全消失**
+- ✅ 不会再出现「把 stdin 当 blob fd 传出去」
+- ❌ `vkMapMemory` 仍然是 -5
+
+所以 **EBADF 只是把错误放大了一层的放大器，不是最底层**。
+底下还有一层：**DMABUF blob 导出的 fd 本身拿不到有效值**。
+
+### 新的可疑点：render server 的 stdin 是关的
+
+日志里 `res_fd=0 fcntl=0` 说明 `vkGetMemoryFdKHR()` 返回了 **fd 0** ——
+这是内核分配「最小空闲 fd」的结果，意味着 **render server 进程的
+stdin 已经被关掉了**。
+
+这就带来两个后果：
+1. blob 的 fd 会落在 0/1/2 这种特殊编号上，容易和 stdio 混淆
+2. fd 0 在「导出」和「发送」之间可能又被关闭，于是出现 `fcntl=-1`
+
+### 下一步（两条，都很具体）
+
+1. **在 render server 启动时保证 0/1/2 是打开的**
+   （`open("/dev/null")` 补齐到 3 个 fd），这样 blob fd 至少从 3 开始，
+   不会撞 stdio。这是最小改动、最可能直接见效的一条。
+2. 在 `vkr_device_memory_export_blob()` 的 DMABUF 分支里，打印
+   `vkGetMemoryFdKHR` 返回的 fd 和 `fcntl` 结果，确认 res=6 那次
+   到底是「返回 0 但随后被关」还是「根本没走到 GetMemoryFdKHR」。
