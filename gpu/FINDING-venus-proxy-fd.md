@@ -352,3 +352,48 @@ context 直接变 fatal，比原来更糟。原因很清楚：
 
 （旁注：`VKR_RENDER_SOCKET_DUP=1` 目前还开着，它本身没坏处，
 但既然 EBADF 已由 0025 从根上消除，可以关掉以贴近上游行为。）
+
+---
+
+## 0027 的效果（19:47）：OPAQUE 打通了，但撞上 CS 解码错误
+
+补上 `vkr_ahb_get_fd()`（从 AHardwareBuffer 的 native_handle 里 dup fd）
+之后，OPAQUE 路径终于能被选中：
+
+```
+vkr: AHB: mark OPAQUE valid (valid_fd_types=0x3)      ← 0026 生效
+vkr: AHB allocated 4096 bytes, fd=13, type=1          ← type=1 = OPAQUE_FD
+vkr: vkBindBufferMemory2 resulted in CS error         ← 新错误
+vkr: submit_cmd: early bail due to fatal decoder state
+```
+
+（`minigbm_allocation is not enabled` 还会出现，但那是
+`vkr_gbm_bo_destroy()` 桩打的，无害。）
+
+### 现在的卡点变了
+
+不再是「blob 拿不到 fd」，而是 **venus 的命令流解码出错**：
+
+```
+vkr: failed to look up object 8 of type 8
+vkr: vkBindBufferMemory2 resulted in CS error
+vkr: submit_cmd: early bail due to fatal decoder state
+```
+
+意思是 guest 发来的 `vkBindBufferMemory2` 里引用了一个宿主对象表里
+**不存在的对象 id**。这通常意味着前面某个创建对象的命令失败了，
+guest 和宿主的对象表就此错位。
+
+所以下一步要看的是：在 `vkBindBufferMemory2` 之前，
+**哪个对象的创建失败了**。做法是在 `vkr_context_alloc_object()`
+失败时把 `id` 和 `type` 打出来（现在只在 id 为 0 或重复时才打）。
+
+### 已确认的进展（相对本轮开始时）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| blob 的 fd 能传出去 | ❌ EBADF，reply 整条丢失 | ✅ 0025 修好 |
+| OPAQUE 类型能被选中 | ❌ valid_fd_types 只有 DMABUF | ✅ 0026 + 0027 |
+| 失败表现 | 静默 UNSPEC | ✅ 明确报出 CS error 和对象 id |
+
+失败点从「完全不知道发生了什么」推进到了「知道是对象表错位」。
