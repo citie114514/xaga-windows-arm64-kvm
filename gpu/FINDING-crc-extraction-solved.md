@@ -162,6 +162,43 @@ CRC 地址 = 0x0a0918ac + 3346 × 4 = 0x0a094cf4
 
 ---
 
+## 4.5 决定性验证：改对 CRC 后错误消失
+
+拿原厂模块 `met_gpu_api.ko` 做对照实验（它的 `module_layout` CRC 是原厂的 `0x7c24b32d`）。
+
+### 修改前
+
+```
+$ insmod met_gpu_api.ko
+met_gpu_api: disagrees about version of symbol module_layout
+```
+
+### 用脚本把 CRC 改成 `0x793b17ef` 后
+
+```
+$ python patch-modversions.py met_gpu_api.ko --set module_layout=0x793b17ef
+  PATCH module_layout  0x7c24b32d -> 0x793b17ef
+改动 1  不变 0  未知 19
+
+$ insmod met_gpu_api.ko
+（不再报 module_layout 错误）
+
+$ dmesg
+met_gpu_api: Unknown symbol met_gpu_api_ready (err -2)
+met_gpu_api: Unknown symbol mtk_get_gpu_loading_symbol (err -2)
+met_gpu_api: Unknown symbol mtk_get_gpu_block_symbol (err -2)
+...
+```
+
+**错误从「CRC 不匹配」变成了「依赖符号缺失」** —— 这正是期望的结果：
+
+- `module_layout` 的 CRC 校验**已经通过**
+- 剩下的 `Unknown symbol` 是因为依赖的 `met.ko` 没加载，与 CRC 无关
+
+**这证明 CRC 提取和注入方法都是正确的。**
+
+---
+
 ## 5. 可直接用的源码片段
 
 ```c
