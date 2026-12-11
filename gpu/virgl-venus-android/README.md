@@ -99,6 +99,39 @@ endif
 交叉编译时 `host_machine` 是目标（android），不是构建机（windows），
 所以 `vtest` 会被编译 —— 这正是我们需要的。
 
+### API level 必须 ≥ 30
+
+交叉文件里用的是 `aarch64-linux-android30-clang`，**不是 29**。
+
+原因：`memfd_create()` 是 **Android API 30** 才引入的。
+meson 通过 `cc.has_function('memfd_create')` 决定是否定义 `HAVE_MEMFD_CREATE`，
+而 venus 的整个 udmabuf 分支是：
+
+```c
+#if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+#include <linux/udmabuf.h>
+...
+```
+
+用 API 29 编译时 `HAVE_MEMFD_CREATE` 不会被定义，
+**整个 udmabuf 路径（包括 `vkr_udmabuf_init_once`）都不会编进二进制**。
+后果：即使宿主内核打开了 `CONFIG_UDMABUF`，渲染器也不会用它，
+现象和「内核没开」完全一样，极难排查。
+
+验证方法：
+
+```sh
+grep HAVE_MEMFD_CREATE build/config.h      # 必须是 #define HAVE_MEMFD_CREATE 1
+llvm-nm -C build/src/libvirglrenderer.so | grep udmabuf
+```
+
+实测各 API level：
+
+| API | `memfd_create` |
+|---|---|
+| 29 | ❌ `call to undeclared function` |
+| 30 / 31 / 33 | ✅ 可用 |
+
 ---
 
 ## 构建

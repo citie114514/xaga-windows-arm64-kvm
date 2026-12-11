@@ -179,6 +179,66 @@ CONFIG_UDMABUF=y
 `Kconfig` 里写的是 `bool "userspace dmabuf misc driver"`。
 虽然编译成模块理论上也行，但 `=y` 更稳（开机即可用，不依赖模块加载时机）。
 
+### 6.2b 渲染器必须用 API ≥ 30 编译（否则 udmabuf 路径不编译）
+
+这是一个会让人白跑一整轮的陷阱，必须写清楚。
+
+venus 的 udmabuf 分支是条件编译：
+
+```c
+#if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+#include <linux/udmabuf.h>
+...
+```
+
+`HAVE_MEMFD_CREATE` 由 meson 的 `cc.has_function('memfd_create')` 决定，
+而 **`memfd_create()` 是 Android API 30 才引入的**。
+
+我们之前的构建用的是 `aarch64-linux-android29-clang`，实测结果：
+
+```
+API 29: FAIL -> error: call to undeclared function 'memfd_create'
+API 30: OK
+API 31: OK
+API 33: OK
+```
+
+于是 `build/config.h` 里是：
+
+```
+/* #undef HAVE_MEMFD_CREATE */
+#define HAVE_LINUX_UDMABUF_H 1
+```
+
+**整个 udmabuf 路径（含 `vkr_udmabuf_init_once`）根本没被编进二进制。**
+
+后果极其隐蔽：即使宿主内核打开了 `CONFIG_UDMABUF`，
+渲染器也不会用它 —— 现象和「内核没开」一模一样。
+
+### 已修正
+
+交叉文件与构建脚本都改成 API 30，重新配置后：
+
+```
+#define HAVE_MEMFD_CREATE 1
+#define HAVE_LINUX_UDMABUF_H 1
+```
+
+符号确认：
+
+```
+$ llvm-nm -C build/src/libvirglrenderer.so | grep -i udmabuf
+000000000028d0c0 d udmabuf_dev_fd
+000000000028f508 b vkr_physical_device_get_udmabuf_dev_fd.udmabuf_once_flag
+00000000001c22b4 t vkr_udmabuf_init_once
+```
+
+三个符号都在，路径已经编进去了。
+
+> 教训：**加功能代码后，要用 `nm` 确认符号真的在二进制里。**
+> 这已经是本项目第二次栽在「代码没进二进制」上了（上次是静态链接的
+> `virgl_render_server` 不含 `virglrenderer.c`）。
+
 ### 6.3 编译与刷入
 
 按项目已有流程（`docs/02-build-and-sign.md`、`docs/07-vendor-boot-swcodec.md`）：

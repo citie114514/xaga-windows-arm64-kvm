@@ -9,6 +9,7 @@
 #
 # 环境：
 #   NDK=/d/android-ndk-r27b            覆盖 NDK 路径
+#   API=30                             覆盖 Android API level（必须 >= 30，见下）
 #   VIRGL_TAG=virglrenderer-1.3.0      覆盖 virglrenderer 版本
 #
 # 产物：
@@ -23,9 +24,14 @@ NDK="${NDK:-/d/android-ndk-r27b}"
 VIRGL_TAG="${VIRGL_TAG:-virglrenderer-1.3.0}"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"   # gpu/ 目录
 
+# API level 必须 >= 30：memfd_create() 是 API 30 才引入的。
+# 用 29 编译时 meson 的 cc.has_function('memfd_create') 会失败，
+# HAVE_MEMFD_CREATE 不被定义，venus 里整个 udmabuf 分支（含 <linux/udmabuf.h>）
+# 会被 #if 掉 —— 即使宿主内核开了 CONFIG_UDMABUF，渲染器也不会用它。
+API="${API:-30}"
 TC="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin"
-CC="$TC/aarch64-linux-android29-clang.cmd"
-CXX="$TC/aarch64-linux-android29-clang++.cmd"
+CC="$TC/aarch64-linux-android${API}-clang.cmd"
+CXX="$TC/aarch64-linux-android${API}-clang++.cmd"
 
 [ -x "$TC/llvm-ar.exe" ] || { echo "NDK 未找到: $NDK"; exit 1; }
 
