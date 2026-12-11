@@ -91,6 +91,29 @@ venus 设备**根本无法初始化**。
 
 ## 4. 换内核前必须做的核实（按顺序）
 
+### 4.0 已排除的候选（实测过，不要浪费时间）
+
+| 仓库 | 分支 | 内核版本 | `VIRTGPU_PARAM` 数量 | 有 blob 支持 |
+|---|---|---|---|---|
+| `XagaForge/android_kernel_xiaomi_mt6895` | `17.0` | 5.10.x | 2 | ❌ |
+| 同上 | `master` | **5.10.269** | 2 | ❌ |
+| 同上 | `16.0` / `15.0` / `lineage-24.0` / `main` | — | 0（文件不存在） | ❌ |
+| `xiaomi-mt6895-devs/android_kernel_xiaomi_mt6895` | `lineage-24.0` | — | 2 | ❌ |
+
+**全部排除。** 这些树的 `virtio_gpu_getparam_ioctl()` 都是：
+
+```c
+switch (param->param) {
+case VIRTGPU_PARAM_3D_FEATURES: ...
+case VIRTGPU_PARAM_CAPSET_QUERY_FIX: ...
+default:
+	return -EINVAL;          /* 没有 RESOURCE_BLOB / CONTEXT_INIT / HOST_VISIBLE */
+}
+```
+
+注意 `master` 是 **5.10.269**，与设备 `5.10.247` 同属 5.10 系列、版本最接近，
+但**依然没有 blob 支持** —— 说明「找到 5.10 树」还不够，必须验证到参数级。
+
 ### 4.1 找到设备当前内核的真实源码
 
 优先级：
