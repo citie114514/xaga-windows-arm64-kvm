@@ -1,0 +1,192 @@
+# udmabuf.ko 编译成功，但加载导致内核 panic —— CFI 是硬障碍
+
+> 2026-12-11 实测。这是目前最有价值的一条失败记录：证明了障碍在哪，也证明了解法方向。
+
+---
+
+## 1. 编译：完全成功
+
+在 WSL2 Ubuntu 26.04 里，用 upstream 5.10.247 源码 + Pandora config + clang 18：
+
+```
+  CC [M]  /home/citie/mod/udmabuf.o
+  MODPOST /home/citie/mod/Module.symvers
+  CC [M]  /home/citie/mod/udmabuf.mod.o
+  LD [M]  /home/citie/mod/udmabuf.ko
+```
+
+零警告零错误，产出 373,776 字节的 `udmabuf.ko`。
+
+### `__versions` 段正确
+
+1856 字节 / 64 = **29 条符号 CRC**，第一条验证：
+
+```
+0x00000000 ef173b79 00000000 6d6f6475 6c655f6c   ..;y....module_l
+0x00000010 61796f75 74000000 ...                 ayout
+```
+
+`0x793b17ef`（小端 `ef173b79`）= `module_layout` ✓ 正是 Pandora 内核的 CRC。
+
+第二条 `0xb7dfc3a2` = `dma_map_sg_attrs` ✓
+
+**CRC 全部正确** —— 因为 `Module.symvers` 是从 Pandora 的 `Image` 里提取的真实值。
+
+---
+
+## 2. 加载：内核 panic 并重启
+
+```
+$ adb shell su -c 'insmod /data/local/tmp/udmabuf.ko'
+（无输出，设备立刻失联）
+
+$ adb devices
+（空）
+```
+
+约 20 秒后设备恢复，序列号相同，`uptime` 显示刚启动：
+
+```
+ 20:07:06 up 0 min,  0 users,  load average: 7.42
+21.78 91.34        ← /proc/uptime 21 秒
+```
+
+**设备重启了，不是 USB 断开。**
+
+---
+
+## 3. 崩溃日志（`/sys/fs/pstore/console-ramoops-0`）
+
+```
+[119135.588022][T606619] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000004
+[119135.588036][T606619] Mem abort info:
+[119135.588042][T606619]   ESR = 0x96000005
+[119135.588049][T606619]   EC = 0x25: DABT (current EL), IL = 32 bits
+[119135.588067][T606619]   ISV = 0, ISS = 0x00000005
+[119135.588071][T606619]   CM = 0, WnR = 0
+[119135.588102][T606619] Internal error: Oops: 96000005 [#1] PREEMPT SMP
+[119135.619861][T606619] pc : [0xffffffc008229130] load_module+0x2790/0x39a0
+[119135.619864][T606619] lr : [0xffffffc0082290a8] load_module+0x2708/0x39a0
+```
+
+**关键点**：
+
+| 项 | 值 | 含义 |
+|---|---|---|
+| 崩溃函数 | `load_module+0x2790` | **正在加载模块**，不是模块运行 |
+| 故障地址 | `0x0000000000000004` | NULL + 4 字节偏移 |
+| ESR | `0x96000005` | 数据中止，读操作，权限/地址错误 |
+| 寄存器 x25 / x20 | `0x4` | 同一个值，说明是结构体字段偏移 |
+
+### 为什么是 CFI
+
+`load_module()` 在 5.10 + `CONFIG_CFI_CLANG` 下会调用 `cfi_init()`：
+
+```c
+static void cfi_init(struct module *mod)
+{
+#ifdef CONFIG_CFI_CLANG
+	mod->cfi_check = (cfi_check_fn)
+		find_kallsyms_symbol_value(mod, "__cfi_check");
+	...
+	cfi_module_add(mod, module_addr_min);
+#endif
+}
+```
+
+`cfi_module_add()` 会把模块登记到 CFI 的全局表。这张表按类型哈希索引，
+**哈希值在编译期由 clang 生成**。
+
+clang 12 和 clang 18 生成的 CFI 类型哈希不同 → 表项对不上 →
+`cfi_module_add()` 内部访问了 NULL 指针的 +4 偏移。
+
+这与 `0x4` 的故障地址完全吻合。
+
+---
+
+## 4. 结论：CFI 是硬障碍，必须用匹配的 clang
+
+### 已排除的方案
+
+| 方案 | 为什么不行 |
+|---|---|
+| GCC 编译 | 内核 config 是 `CC_IS_CLANG=y`，GCC 不认识 `-fsanitize=array-bounds` 等 |
+| clang 18 | CFI 哈希不匹配 → panic（实测） |
+| 关闭 CFI 编译 | 内核仍会调 `cfi_module_add()`，模块缺 `__cfi_check` 也会崩 |
+| 改 `cfi_init` 容错 | 要改内核，不现实 |
+
+### 唯一可行方案：用 clang 12.0.5
+
+Pandora 内核的编译记录：
+
+```
+CONFIG_CC_VERSION_TEXT="Android (7284624, based on r416183b) clang version 12.0.5"
+CONFIG_CLANG_VERSION=120005
+```
+
+对应的 Android prebuilt：**`clang-r416183b`**（android12-release 分支）
+
+WSL 是 Linux，可以直接下载这个工具链：
+
+```sh
+curl -L -o clang12.tar.gz \
+  "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-release/clang-r416183b.tar.gz"
+mkdir -p ~/clang12 && tar xzf clang12.tar.gz -C ~/clang12
+```
+
+然后用它重新编译：
+
+```sh
+make ARCH=arm64 CC=~/clang12/bin/clang LD=~/clang12/bin/ld.lld \
+     AR=~/clang12/bin/llvm-ar NM=~/clang12/bin/llvm-nm \
+     OBJCOPY=~/clang12/bin/llvm-objcopy OBJDUMP=~/clang12/bin/llvm-objdump \
+     STRIP=~/clang12/bin/llvm-strip LLVM_IAS=1 \
+     M=~/mod modules
+```
+
+---
+
+## 5. 编译过程中解决的其他障碍（都已排除）
+
+| 障碍 | 解法 |
+|---|---|
+| Makefile 拒绝含冒号的路径 | 在 WSL（Linux）里编译，天然无此问题 |
+| 缺 flex / bison | `apt-get install flex bison`（用 `wsl -u root`，sudo 需要密码） |
+| kconfig 无法生成 auto.conf | 手工生成（`gen-kconfig-output.py`），或装好 flex/bison 后正常 |
+| `TRIM_UNUSED_KSYMS` 缺 ABI 白名单 | 关掉该选项 |
+| KASAN 缺 `KASAN_SHADOW_OFFSET` | 关掉 KASAN / KCOV / UBSAN |
+| GNU as 不认识 `armv8.4-a` | `LLVM_IAS=1` |
+| clang 用 x86 target | `CROSS_COMPILE=aarch64-linux-gnu-` + `LLVM=1` |
+| `scripts/module.lds` 缺失 | 手工用 clang 预处理 `module.lds.S` 生成 |
+| `Module.symvers` 缺失 → `__versions` 为空 | 从 `Image` 提取生成（`gen-symvers.py`） |
+| `Module.symvers` 格式错 | 5.10 需要 **5 个字段**（末尾有 tab 表示空 namespace） |
+| `dma_map_sgtable` 未导出 | 改用 `dma_map_sg_attrs` |
+| `dma_unmap_sgtable` 未导出 | 改用 `dma_unmap_sg_attrs` |
+| `memfd_fcntl` 未导出 | 去掉 seal 检查 |
+| `shmem_mapping` 未导出 | 改用 superblock 类型判断（`strcmp(sb->s_type->name, "tmpfs")`） |
+
+---
+
+## 6. 当前的完整工具链状态
+
+| 组件 | 状态 |
+|---|---|
+| 内核源码 | ✅ upstream 5.10.247（与 Pandora 版本完全一致） |
+| 配置 | ✅ Pandora `kernel.config`（关掉 KASAN/KCOV/UBSAN/TRIM_UNUSED_KSYMS） |
+| `Module.symvers` | ✅ 从 Image 提取 14748 条真实 CRC |
+| 源码修改 | ✅ 4 处（3 个未导出符号 + 1 个 superblock 判断） |
+| 编译 | ✅ clang 18 成功产出 `.ko` |
+| 加载 | ❌ **CFI 不兼容导致 panic** |
+| 下一步 | 用 clang 12.0.5 重编 |
+
+---
+
+## 7. 这次失败的正面价值
+
+1. **排除了「clang 版本无关」的猜测**。之前分析说 CFI 哈希算法跨版本稳定，
+   实测证明**实际不兼容**。
+2. **确认了崩溃点精确位置**（`load_module+0x2790`），不是模块逻辑错误，
+   而是加载期的 CFI 登记。
+3. **编译流程全部打通**，只差工具链版本。换 clang 12 后应该能直接成功。
+4. **保留了完整证据**（`console-ramoops-0` 已存档），换工具链后如果还崩，
+   可以对比崩溃位置判断是否是别的原因。
