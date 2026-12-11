@@ -149,7 +149,19 @@ MODULE_LICENSE("GPL");
 | 关闭 CFI 编译 | 内核仍会调 `cfi_module_add()`，模块缺 `__cfi_check` 也会崩 |
 | 改 `cfi_init` 容错 | 要改内核，不现实 |
 
-### 唯一可行方案：用 clang 12.0.5
+### 已试过但不行的：Ubuntu 的 clang 12.0.1
+
+从 Ubuntu focal 源下载 clang-12 全套 deb（`clang-12` / `llvm-12` /
+`libclang-cpp12` / `libllvm12` / `lld-12` / `libclang-common-12-dev`），
+用 `dpkg -x` 解到 `/opt/clang12`，完整重新 `make clean` + `prepare` +
+编译最小模块（确认所有中间产物都是 clang 12 生成的），加载后**仍然崩**。
+
+**结论：Ubuntu 的 clang 12.0.1 ≠ Android 的 clang 12.0.5（r416183b）。**
+
+Android 的 clang 带 GKI 专用补丁（CFI 实现、`-fsanitize` 行为等），
+版本号接近不等于二进制兼容。
+
+### 唯一可行方案：用 Android 的 clang r416183b
 
 Pandora 内核的编译记录：
 
