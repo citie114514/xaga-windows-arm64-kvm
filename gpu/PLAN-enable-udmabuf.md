@@ -56,6 +56,62 @@ config UDMABUF
 
 ---
 
+## 2.35 ⚠️ 重大修正：virtio-gpu 是模块，内核本体不用重编
+
+完整分析见 [`FINDING-virtio-is-module.md`](FINDING-virtio-is-module.md)。
+
+在 Pandora `Image`（39.3 MB 内核本体）里统计字符串：
+
+| 字符串 | 次数 |
+|---|---|
+| `virtio` | 73（全部来自核心与无关子系统） |
+| `virtio_ring` | 1 |
+| `virtio_pci` | **0** |
+| `virtio_gpu` | **0** |
+| `virtgpu` | **0** |
+
+配置侧完全印证：
+
+```
+CONFIG_VIRTIO=y                    ← 核心内建
+CONFIG_VIRTIO_FS=y
+# CONFIG_VIRTIO_PCI is not set     ← 关
+# CONFIG_DRM_VIRTIO_GPU is not set ← 关
+```
+
+**结论：virtio-gpu 以 `.ko` 模块形式加载，不在 boot.img 里。**
+
+### 这改变了什么
+
+| 原计划 | 修正后 |
+|---|---|
+| 重编整个内核 + 刷 boot.img | **可能只需加一个 `.ko` 模块** |
+| 需要完全匹配的内核源码 | 需要匹配的 `Module.symvers` |
+| 失败会开不了机 | 失败只是模块加载不上 |
+
+### 两个候选方案
+
+| 方案 | 配置项 | Kconfig 类型 | 说明 |
+|---|---|---|---|
+| A | `CONFIG_UDMABUF` | `bool` | memfd → dma-buf，页在 shmem page cache（KVM 能映射） |
+| B | `CONFIG_VIRTIO_DMA_SHARED_BUFFER` | **`tristate`** | virtio 资源 → dma-buf |
+
+**B 天生支持模块，模块化门槛更低。**
+但它解决的是「virtio 资源转 dma-buf」，与「页要能被 KVM 映射」不完全等同 ——
+udmabuf 的关键优势是页来自 shmem page cache。两个都值得试。
+
+### 设备连上后的第一件事
+
+```sh
+# 如果 udmabuf.ko 已经存在，问题就从「需要编译」变成「为什么没加载」
+adb shell su -c 'ls -la /vendor/lib/modules/ | grep -iE "virtio|udmabuf|dma"'
+
+# 看厂商模块的 vermagic（这是能加载所需的版本串）
+adb shell su -c 'modinfo /vendor/lib/modules/virtio_gpu.ko 2>/dev/null | head'
+```
+
+---
+
 ## 2.4 已拿到 Pandora 内核刷机包（2026-12-11）
 
 用户提供了 `Kernel-Pandora-5.10-26w08d-120358.zip`（AnyKernel3 包）。
