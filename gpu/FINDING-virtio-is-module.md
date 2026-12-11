@@ -68,6 +68,69 @@ virtio-gpu 是模块，模块的加载参数与内核内建参数是两套东西
 
 ---
 
+## 2.4 配置侧佐证：内核本体只保留 virtio 核心
+
+内嵌配置里的 virtio 相关项（全部核对过）：
+
+```
+CONFIG_VIRTIO=y                          ← 核心，内建
+CONFIG_VIRTIO_MENU=y
+CONFIG_VIRTIO_FS=y                       ← virtiofs，内建
+CONFIG_BLK_MQ_VIRTIO=y
+CONFIG_VIRTIO_VSOCKETS_COMMON=y
+
+# CONFIG_VIRTIO_PCI is not set            ← 关
+# CONFIG_VIRTIO_BLK is not set            ← 关
+# CONFIG_VIRTIO_NET is not set            ← 关
+# CONFIG_VIRTIO_CONSOLE is not set
+# CONFIG_VIRTIO_MMIO is not set
+# CONFIG_VIRTIO_BALLOON is not set
+# CONFIG_VIRTIO_INPUT is not set
+# CONFIG_VIRTIO_PMEM is not set
+# CONFIG_VIRTIO_IOMMU is not set
+# CONFIG_RPMSG_VIRTIO is not set
+# CONFIG_DRM_VIRTIO_GPU is not set        ← 关
+# CONFIG_VIRTIO_DMA_SHARED_BUFFER is not set  ← 关（见下）
+```
+
+**与镜像里字符串统计完全一致**：`virtio` 有、`virtio_pci`/`virtio_gpu` 没有。
+
+这坐实了：内核本体只保留 virtio 核心，所有具体驱动都走模块。
+
+## 2.5 另一个关键项：`VIRTIO_DMA_SHARED_BUFFER`
+
+配置里 `# CONFIG_VIRTIO_DMA_SHARED_BUFFER is not set`。
+这一项的定义（`drivers/virtio/Kconfig`）：
+
+```
+config VIRTIO_DMA_SHARED_BUFFER
+	tristate "Virtio DMA shared buffer support"
+	depends on DMA_SHARED_BUFFER
+	help
+	 This option adds a flavor of dma buffers that are backed by
+	 virtio resources.
+```
+
+**注意 `tristate`** —— 它可以编译成模块。
+
+它的作用正是「由 virtio 资源支持的 dma buffer」，而 venus 的 blob
+本质上就是「由 virtio-gpu 资源支持的 dma buffer」。
+
+**所以这里有两个候选方案，都可能不需要重编内核本体：**
+
+| 方案 | 配置项 | 类型 | 作用 |
+|---|---|---|---|
+| A | `CONFIG_UDMABUF` | `bool` | memfd → dma-buf（KVM 能映射） |
+| B | `CONFIG_VIRTIO_DMA_SHARED_BUFFER` | **`tristate`** | virtio 资源 → dma-buf |
+
+方案 B 是 `tristate`，**天生支持模块**，比方案 A 更适合「只加模块」的路线。
+
+不过要注意：方案 B 解决的是「virtio 资源转 dma-buf」，
+而我们的问题是「dma-buf 的页要能被 KVM 映射成 guest RAM」——
+这两者不完全等同。udmabuf 的关键优势是它的页来自 shmem page cache。
+
+**两个方案都值得试，但 B 的模块化门槛更低。**
+
 ## 3. 立刻可做的一件事：查设备上的模块
 
 设备连上后，这条命令能一次性回答很多问题：
