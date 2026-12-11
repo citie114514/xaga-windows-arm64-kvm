@@ -127,6 +127,59 @@ memory_region_add_subregion(&b->hostmem, offset, mr);
 
 —— 就是为这个场景写的。
 
+### 5.0b 从 guest 内核源码闭环：guest 侧 mmap 走 shmem
+
+guest 内核 `drivers/gpu/drm/virtio/virtgpu_object.c`：
+
+```c
+static const struct drm_gem_object_funcs virtio_gpu_gem_funcs = {
+	.vmap = drm_gem_shmem_vmap,
+	.mmap = drm_gem_shmem_mmap,      /* ← 关键 */
+	...
+};
+```
+
+guest 的 `vkMapMemory` 最终落到 **`drm_gem_shmem_mmap`** ——
+它的 backing 是 **shmem（page cache 里的页）**，不是 PCI hostmem 窗口。
+
+这解释了两件事：
+
+1. **为什么 `hostmem=256M` 改成 `1G` 完全没用** —— 那条路根本没被用到。
+2. **为什么必须是 udmabuf** —— udmabuf 做的事正是把 memfd 的 **shmem 页**
+   收集起来导出成 dma-buf：
+
+```c
+/* drivers/dma-buf/udmabuf.c */
+if (!shmem_mapping(file_inode(memfd)->i_mapping))
+	goto err;                                  /* 必须是 shmem */
+seals = memfd_fcntl(memfd, F_GET_SEALS, 0);
+if ((seals & SEALS_WANTED) != SEALS_WANTED || (seals & SEALS_DENIED) != 0)
+	goto err;                                  /* 必须已 seal */
+page = shmem_read_mapping_page(file_inode(memfd)->i_mapping, pgoff + pgidx);
+ubuf->pages[pgbuf++] = page;
+```
+
+所以正确的完整链路是：
+
+```
+memfd_create() → ftruncate(所需大小) → seal
+  → /dev/udmabuf ioctl 转成 dma-buf
+    → Mali 导入这个 dma-buf（导入能力我们已经验证可行）
+      → guest 通过 drm_gem_shmem_mmap 映射，页在 page cache 里，KVM 能正常映射
+```
+
+而我们现在给的是 **dma_heap 直接分配的 dma-buf**（`/dev/dma_heap/system`），
+它的页来自 dma-heap 分配器，**不在 shmem 的 page cache 里**，
+所以 guest 侧建立映射时只有第一页能落地。
+
+**准确的结论不是「dma_buf 不能当 guest RAM」，而是
+「dma-heap 的 dma_buf 不能，udmabuf 的可以」—— 后者的页在 page cache 里。**
+
+> 顺带解释了 DroidDeck 为什么能用 dma_heap：他们走的是 **vtest 传输**
+> （`virgl_test_server`，进程内 socket + SCM_RIGHTS），
+> guest 根本不做 `drm_gem_shmem_mmap`，不存在这个问题。
+> 我们走 virtio-gpu 才撞上。
+
 ### 实测确认缺失
 
 ```
