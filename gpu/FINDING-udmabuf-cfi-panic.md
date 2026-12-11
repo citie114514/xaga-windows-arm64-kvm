@@ -192,6 +192,52 @@ make ARCH=arm64 CC=~/clang12/bin/clang LD=~/clang12/bin/ld.lld \
 
 ---
 
+## 4.5 新发现：vermagic 也不匹配（已修正，待验证）
+
+对比 `.modinfo`：
+
+| 模块 | vermagic |
+|---|---|
+| 我的 hello.ko（修正前） | `5.10.247 SMP preempt mod_unload modversions aarch64` |
+| Pandora 内核 | `5.10.247-android12-9-Pandora-26w08d SMP preempt mod_unload modversions aarch64` |
+| 原厂 met_gpu_api.ko | `5.10.226-android12-9-g8e1a18c8f218 SMP ...` |
+
+**我的模块缺了 `-android12-9-Pandora-26w08d` 后缀。**
+
+### 为什么之前以为 vermagic 检查被关闭
+
+之前测 `met_gpu_api.ko`（vermagic `5.10.226`）在 `5.10.247` 内核上，
+报的是 `disagrees about version of symbol module_layout`（CRC 错误），
+**没有报 vermagic 错误**，所以推断 vermagic 检查被绕过。
+
+但这个推断可能是错的：CRC 检查可能先于 vermagic 检查执行，
+CRC 失败就提前返回，vermagic 根本没轮到检查。
+
+### 修正方法
+
+`VERMAGIC_STRING` 来自 `UTS_RELEASE` 宏，定义在
+`include/generated/utsrelease.h`：
+
+```sh
+sed -i 's|^#define UTS_RELEASE .*|#define UTS_RELEASE "5.10.247-android12-9-Pandora-26w08d"|' \
+    include/generated/utsrelease.h
+```
+
+（只改 `.config` 的 `CONFIG_LOCALVERSION` 不够，因为 `utsrelease.h`
+是 `prepare` 阶段生成的，改 config 后要重新 prepare 才生效。）
+
+修正后：
+
+```
+vermagic=5.10.247-android12-9-Pandora-26w08d SMP preempt mod_unload modversions aarch64
+```
+
+与内核完全一致。
+
+**状态：待设备恢复后验证。**
+
+---
+
 ## 5. 编译过程中解决的其他障碍（都已排除）
 
 | 障碍 | 解法 |
