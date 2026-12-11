@@ -56,6 +56,55 @@ config UDMABUF
 
 ---
 
+## 2.4 已拿到 Pandora 内核刷机包（2026-12-11）
+
+用户提供了 `Kernel-Pandora-5.10-26w08d-120358.zip`（AnyKernel3 包）。
+完整分析见 [`FINDING-pandora-kernel-package.md`](FINDING-pandora-kernel-package.md)。
+
+### 关键结论
+
+| 项 | 结果 |
+|---|---|
+| 包类型 | AnyKernel3 刷机包（**不是源码**） |
+| `Image.gz` 里的版本串 | `5.10.247-android12-9-Pandora-26w08d` —— **与设备完全一致** |
+| 内嵌配置 | 6710 行，但头部是 `5.10.101` + `# CONFIG_DRM_VIRTIO_GPU is not set` |
+| 内嵌配置是否可信 | ❌ **是 GKI 基线，不是实际构建配置**（与镜像自相矛盾） |
+| 镜像符号 | 已 strip，`udmabuf`/`virtgpu_gpu_getparam` 都搜不到 |
+| `shmem_read_mapping_page` | ✅ 在导出符号表里（模块可引用） |
+
+### 从内嵌配置读到的核心选项
+
+```
+CONFIG_MODVERSIONS=y
+# CONFIG_MODULE_SIG is not set
+CONFIG_DMA_SHARED_BUFFER=y
+CONFIG_MEMFD_CREATE=y
+```
+
+**`MODVERSIONS=y` 让「编个 .ko 直接 insmod」这条路走不通** ——
+需要与内核完全一致的 `Module.symvers`，而这个包不是源码树，拿不到。
+
+（好消息是 `MODULE_SIG` 未开，只要解决 MODVERSIONS 就能加载。）
+
+### 这个包的实际价值
+
+| 能做 | 不能做 |
+|---|---|
+| ✅ **提供刷入路径**（AnyKernel3 流程完整可用） | ❌ 改不了 `CONFIG_UDMABUF`（无源码） |
+| ✅ **作为回退基线**（刷坏了刷回它） | ❌ 提取不了 `Module.symvers` |
+| ✅ 确认内核身份与版本串 | ❌ 不能用于重编（配置是假的） |
+| ✅ 参考基线选项 | |
+
+### 下一步
+
+**在动任何内核之前，先验证这个包能正常刷入并开机。** 这是唯一回退保障。
+
+然后找 Pandora Team 的源码仓库 —— 线索：
+版本串 `5.10.247-android12-9-Pandora-26w08d`、构建者 `build-user@Pandora`、
+团队 Pandora Team、编译器 Pandora clang 18.1.8。
+
+---
+
 ## 2.5 ⚠️ 先核实内核基线（否则别刷）
 
 **重要**：`XagaForge/android_kernel_xiaomi_mt6895` 分支 `17.0` **与设备当前内核不是同一套代码**。
