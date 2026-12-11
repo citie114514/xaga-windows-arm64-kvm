@@ -238,6 +238,69 @@ vermagic=5.10.247-android12-9-Pandora-26w08d SMP preempt mod_unload modversions 
 
 ---
 
+## 4.6 三次绕过尝试，全部失败（2026-12-11 晚）
+
+### 尝试 1：修正 vermagic
+
+把 `include/generated/utsrelease.h` 改成
+`#define UTS_RELEASE "5.10.247-android12-9-Pandora-26w08d"`，
+vermagic 与内核完全一致。
+
+**结果：仍然崩溃。** vermagic 不是根因。
+
+### 尝试 2：用 Ubuntu 的 clang 12.0.1
+
+从 focal 源下载全套 deb，完整 `make clean` + `prepare` +
+编译（确认所有中间产物都是 clang 12 生成）。
+
+**结果：仍然崩溃。** Ubuntu clang 12.0.1 ≠ Android clang 12.0.5。
+
+### 尝试 3：给模块加假的 `__cfi_check`
+
+思路：`cfi_init()` 用 `find_kallsyms_symbol_value(mod, "__cfi_check")`
+查找，如果找到就存进 `mod->cfi_check`；随后 `cfi_module_add()` 里
+
+```c
+if (unlikely(!PAGE_ALIGNED(check))) {
+    pr_warn("cfi: not using shadow for module %s\n", mod->name);
+    return;      // 安全返回，跳过 shadow 表操作
+}
+```
+
+所以定义一个故意不对齐的 `__cfi_check` 应该能让它安全返回。
+
+```c
+noinline void __cfi_check(void) { asm volatile("" ::: "memory"); }
+```
+
+编译后 `llvm-nm` 确认符号存在（`T __cfi_check`）。
+
+**结果：仍然崩溃。**
+
+### 三次失败说明什么
+
+崩溃**不在 CFI 符号查找或 shadow 表操作**，而在后续的
+**符号表遍历**：
+
+```asm
+229118: mov   w8, #0xc                    ; 12 字节步长
+22911c: umaddl x19, w27, w8, x26          ; x19 = w27 * 12 + x26
+229120: cmp   x26, x19
+229124: b.cs  0x229168                    ; 空表则跳过
+229128: add   x20, x26, #0x4
+22912c: mov   x25, x20
+229130: ldrsw x8, [x25]                   ; 崩：读 x26+4，而 x26 = 0
+```
+
+`x26` 是表基址（0），`w27` 是元素个数（非 0）—— **基址为空但数量非零**。
+
+这是模块的段布局/符号表元数据与内核期望不一致导致的，
+具体是哪个结构取决于 clang 生成的 ELF 布局细节。
+
+**结论：必须用 Android 的 clang r416183b。**
+
+---
+
 ## 5. 编译过程中解决的其他障碍（都已排除）
 
 | 障碍 | 解法 |
