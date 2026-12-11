@@ -371,6 +371,79 @@ sudo env ... xvfb-run -a vkmark --size 320x240
 
 ---
 
+## 6.5 更省事的路：把 udmabuf 编成模块，而不是换整个内核
+
+`drivers/dma-buf/Kconfig` 里写的是 `bool`，**但代码本身完全支持模块**：
+
+```c
+static void __exit udmabuf_dev_exit(void)
+{
+	misc_deregister(&udmabuf_misc);
+}
+
+module_init(udmabuf_dev_init)
+module_exit(udmabuf_dev_exit)
+
+MODULE_AUTHOR("Gerd Hoffmann <kraxel@redhat.com>");
+MODULE_LICENSE("GPL v2");
+```
+
+有 `module_init` / `module_exit` / `MODULE_LICENSE`，
+把 Kconfig 的 `bool` 改成 `tristate`，或直接在 defconfig 里写 `CONFIG_UDMABUF=m`，
+就能得到一个 `udmabuf.ko`。
+
+### 这条路的价值
+
+| 对比项 | 换整个内核 | 只编一个模块 |
+|---|---|---|
+| 需要匹配的内核源码 | **必须完全一致** | 只需**头文件 + 符号版本**一致 |
+| 改动范围 | 整个 boot.img | 一个 `.ko` 文件 |
+| 失败后果 | 可能开不了机 | 模块加载失败，不影响启动 |
+| 回退 | 刷回 boot.img | `rmmod` 或删文件 |
+| 风险 | 高 | **低** |
+
+### 障碍：模块版本魔术（vermagic）
+
+Android 内核通常开了 `CONFIG_MODVERSIONS`，
+模块必须与内核的 `Module.symvers` 完全匹配才能加载。
+
+需要确认：
+
+```sh
+# 设备上
+zcat /proc/config.gz | grep -E "CONFIG_MODVERSIONS|CONFIG_MODULE_SIG"
+```
+
+- 若 `CONFIG_MODVERSIONS` 为 `n`，只需 vermagic（内核版本串）匹配，
+  **可以从设备读出来伪造**，模块能加载
+- 若为 `y`，需要 `Module.symvers`，那就必须拿到同版本源码树的编译产物
+- 若 `CONFIG_MODULE_SIG_FORCE=y`，还要签名，难度更大
+
+**这一项必须先查，它决定这条路是否成立。**
+设备当前离线，等连上后第一件事就是查这三个配置。
+
+### 如果 MODVERSIONS=n
+
+那就非常好办：
+
+```sh
+# 1) 用设备的内核版本串作为 LOCALVERSION
+make -C <kernel-tree> M=drivers/dma-buf CONFIG_UDMABUF=m      LOCALVERSION="-android12-9-Pandora-26w08d" modules
+
+# 2) 推出 udmabuf.ko，加载
+adb push udmabuf.ko /data/local/tmp/
+adb shell su -c 'insmod /data/local/tmp/udmabuf.ko'
+
+# 3) 验证
+adb shell su -c 'ls -la /dev/udmabuf'
+```
+
+**这个模块不依赖源码树与设备内核完全一致**，只要符号解析得过就行。
+`udmabuf` 只用 `shmem_read_mapping_page`、`dma_buf_export`、`misc_register`
+这些非常稳定的接口，跨小版本兼容性很好。
+
+---
+
 ## 7. 如果换内核不可行（备选）
 
 | 方案 | 代价 | 可行性 |
