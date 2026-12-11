@@ -56,6 +56,33 @@ config UDMABUF
 
 ---
 
+## 2.5 ⚠️ 先核实内核基线（否则别刷）
+
+**重要**：`XagaForge/android_kernel_xiaomi_mt6895` 分支 `17.0` **与设备当前内核不是同一套代码**。
+
+实测证据：
+
+| 项 | 设备实际 | XagaForge 17.0 源码 |
+|---|---|---|
+| dmesg features | `+resource_blob +host_visible +context_init` | — |
+| `VIRTGPU_PARAM_RESOURCE_BLOB` | 支持 | ❌ 未定义 |
+| `VIRTGPU_PARAM_CONTEXT_INIT` | 支持 | ❌ 未定义 |
+| `virtgpu_drm.h` 参数数量 | 至少 6 个 | 只有 2 个 |
+
+Mesa 的 `virtgpu_init_params()` 硬性要求四个参数
+（`3D_FEATURES`、`CAPSET_QUERY_FIX`、`RESOURCE_BLOB`、`CONTEXT_INIT`），
+任何一个取不到就 `VK_ERROR_INITIALIZATION_FAILED`。
+
+**所以刷 XagaForge 17.0 会让 venus 从「能枚举」退化成「不能枚举」。**
+
+换内核前必须找到与设备版本（`5.10.247-android12-9`）一致的源码树，
+判定标准见 [`FINDING-kernel-baseline-mismatch.md`](FINDING-kernel-baseline-mismatch.md) §4.2。
+
+**首选方案是「只改配置不换代码」** —— 找到版本完全一致的源码树，
+只加 `CONFIG_UDMABUF=y`，不动任何代码。
+
+---
+
 ## 3. 要改的文件
 
 源码：`XagaForge/android_kernel_xiaomi_mt6895`，分支 `17.0`。
