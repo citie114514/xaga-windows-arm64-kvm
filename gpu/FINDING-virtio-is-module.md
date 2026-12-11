@@ -131,6 +131,57 @@ config VIRTIO_DMA_SHARED_BUFFER
 
 **两个方案都值得试，但 B 的模块化门槛更低。**
 
+## 2.6 独立验证 `CONFIG_MODVERSIONS=y`（不依赖那份可疑配置）
+
+之前从内嵌配置读到 `CONFIG_MODVERSIONS=y`，但那份配置已证明是 GKI 基线
+（写 5.10.101，镜像是 5.10.247），所以**必须独立验证**。
+
+直接在 `Image` 里找 MODVERSIONS 的内核产物：
+
+| 符号 | 偏移 | 含义 |
+|---|---|---|
+| `__versions` | 30,458,874 | MODVERSIONS 的模块版本段名 |
+| `__kcrctab_gpl` | 30,527,370 | **CRC 表**（只有开了 MODVERSIONS 才有） |
+| `module_layout` | 30,417,139 | 模块布局符号 |
+| `%s: disagrees about version of symbol %s` | 30,951,257 | CRC 不匹配时的报错文本 |
+| `%s: version magic '%s' should be '%s'` | 31,289,941 | vermagic 不匹配时的报错文本 |
+
+`__kcrctab_gpl` 与 `disagrees about version of symbol` 是
+**MODVERSIONS 的直接产物**，它们存在就说明功能已编译进去。
+
+**结论：`CONFIG_MODVERSIONS=y` 确认成立，这次不依赖那份不可信的配置。**
+
+### 这意味着什么
+
+模块加载要过两道关：
+
+1. **vermagic** —— 内核版本串必须匹配
+   （报错：`version magic '%s' should be '%s'`）
+2. **符号 CRC** —— 模块引用的每个符号的 CRC 必须与内核的 `__kcrctab` 一致
+   （报错：`disagrees about version of symbol %s`）
+
+第 2 道关无法绕过（除非内核重编时关掉 MODVERSIONS）。
+所以编 `udmabuf.ko` 时必须有**同版本的 `Module.symvers`**。
+
+### 一个重要的观察
+
+`__kcrctab_gpl` 里的符号，加上 `Module.symvers` 的内容，
+本质上就是「符号名 → CRC」的映射表。
+
+**如果设备上任何一个现成模块引用了 `udmabuf` 需要的符号，
+我们就能从那个模块里反查出 CRC** —— 因为模块自己也带 `__versions` 段。
+
+`udmabuf` 需要的符号：
+- `shmem_read_mapping_page`（已确认在内核导出符号表里）
+- `dma_buf_export` / `dma_buf_put`
+- `misc_register` / `misc_deregister`
+- `dma_set_mask` / `dma_set_coherent_mask`
+
+这些大多是通用符号，virtio 模块很可能也引用了一部分。
+**这条路值得在设备上试：从现有 `.ko` 里提取 `__versions` 段。**
+
+---
+
 ## 3. 立刻可做的一件事：查设备上的模块
 
 设备连上后，这条命令能一次性回答很多问题：
