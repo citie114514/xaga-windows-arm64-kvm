@@ -180,6 +180,56 @@ memfd_create() → ftruncate(所需大小) → seal
 > guest 根本不做 `drm_gem_shmem_mmap`，不存在这个问题。
 > 我们走 virtio-gpu 才撞上。
 
+### 5.0c 好消息：上游代码已经完整实现了这条链路
+
+`virglrenderer/src/venus/vkr_device_memory.c` 里现成的
+`vkr_udmabuf_get_fd_info_from_allocation_info()`：
+
+```c
+memfd = memfd_create("vkr-udmabuf", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+...
+ftruncate(memfd, size);
+...
+fcntl(memfd, F_ADD_SEALS, F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW);
+...
+const struct udmabuf_create create = {
+   .memfd = memfd,
+   .flags = UDMABUF_FLAGS_CLOEXEC,
+   .size  = size,
+};
+udmabuf_fd = ioctl(physical_dev->udmabuf_dev_fd, UDMABUF_CREATE, &create);
+...
+*out_fd_info = (VkImportMemoryFdInfoKHR){
+   .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+   .fd = fd,
+};
+```
+
+**这和我们推导的正确链路一字不差。**
+
+而且它是**优先分支** —— 在 `vkr_dispatch_vkAllocateMemory()` 里：
+
+```c
+const bool force_udmabuf_import = physical_dev->udmabuf_dev_fd >= 0;
+if (!force_udmabuf_import &&
+    (physical_dev->is_dma_buf_fd_export_supported || ...)) {
+   ...                              /* 我们的 dma_heap 补丁走这里 */
+} else if (physical_dev->EXT_external_memory_dma_buf) {
+   if (force_udmabuf_import) {
+      vkr_udmabuf_get_fd_info_from_allocation_info(...);   /* ← 内核支持后自动走这条 */
+   } else {
+      vkr_gbm_get_fd_info_from_allocation_info(...);       /* ← 我们的 dma_heap 补丁 */
+   }
+}
+```
+
+`udmabuf_dev_fd >= 0` 一旦成立（即 `/dev/udmabuf` 打开成功），
+**自动切到 udmabuf 路径，我们那个 dma_heap 补丁会被绕过。**
+
+**结论：内核支持后，渲染器代码一行都不用改。**
+我们的 dma_heap 补丁变成了「内核没有 udmabuf 时的兜底」，
+它让 vkAllocateMemory 能过，但映射不通 —— 现在可以正确解释这个现象了。
+
 ### 实测确认缺失
 
 ```
