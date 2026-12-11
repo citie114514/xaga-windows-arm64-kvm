@@ -104,6 +104,40 @@ clang 12 和 clang 18 生成的 CFI 类型哈希不同 → 表项对不上 →
 
 ---
 
+## 3.5 关键对照实验：最小模块也崩
+
+为了区分「udmabuf 源码问题」和「工具链版本问题」，编了一个最小模块：
+
+```c
+#include <linux/module.h>
+#include <linux/kernel.h>
+
+static int __init hello_init(void) { pr_info("xaga-hello: loaded\n"); return 0; }
+static void __exit hello_exit(void) { pr_info("xaga-hello: unloaded\n"); }
+module_init(hello_init);
+module_exit(hello_exit);
+MODULE_LICENSE("GPL");
+```
+
+编译成功（123,488 字节），加载后**设备同样立刻重启**。
+
+### 这个实验排除了什么
+
+| 假设 | 结论 |
+|---|---|
+| udmabuf 源码有 bug | ❌ 排除 —— 最小模块也崩 |
+| `dma_buf_ops` 函数指针不兼容 | ❌ 排除 —— 最小模块没有函数指针 |
+| CRC 不对 | ❌ 排除 —— 最小模块只有 `module_layout` 等基础符号 |
+| 未导出符号问题 | ❌ 排除 —— 最小模块只用 `printk` 等 |
+| **工具链版本不匹配** | ✅ **确认** |
+
+**结论：clang 18 编的任何模块，在这个内核上加载都会崩。**
+
+这与 `load_module` 里访问 NULL 符号表指针的现象一致 ——
+不是某个具体结构体的问题，而是模块的**段布局/符号表处理**在跨 clang 版本时不兼容。
+
+---
+
 ## 4. 结论：CFI 是硬障碍，必须用匹配的 clang
 
 ### 已排除的方案
