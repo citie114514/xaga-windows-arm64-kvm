@@ -1,6 +1,22 @@
-# 重大发现：Pandora 内核没有 virtio-gpu 驱动
+# Pandora 内核没有 virtio-gpu 驱动 —— 但这不影响 venus
 
-> 2026-12-11。这个发现改变了 KVM 路线的可行性评估。
+> 2026-12-11。
+>
+> ## ⚠️ 重要纠正
+>
+> 本文最初的结论「这改变了 KVM 路线的可行性评估」是**错的**。
+>
+> **host 内核不需要 virtio-gpu 驱动** —— QEMU 是用户态程序，virtio-gpu
+> 设备由 QEMU 自己实现，不需要 host 内核有任何驱动。
+>
+> 之前引用的 `[drm] features: +virgl +edid +resource_blob +host_visible`
+> 是 **guest（Ubuntu ARM64）的 dmesg**，不是 host 的。
+> Ubuntu 内核（6.x）自带完整的 virtio-gpu + blob 支持。
+>
+> **所以 venus 路线完全可行**，本文下面的分析只说明「host 内核很干净」，
+> 不构成任何障碍。
+>
+> 保留原文是为了记录排查过程，但结论请看本节。
 
 ---
 
@@ -150,7 +166,17 @@ AtlasVM 的架构（已完整分析）：
 
 ---
 
-## 5. 诚实的结论
+## 5. 结论（已纠正）
+
+**这段原结论是错的。** host 内核不需要 virtio-gpu 驱动。
+
+正确的结论是：
+
+- host 内核只需要 `virtio` 核心（已有）+ QEMU 用户态实现 virtio-gpu
+- guest 内核（Ubuntu 6.x）自带 virtio-gpu + blob 支持
+- **venus 路线的真正障碍只有 udmabuf（host 侧 KVM 内存映射）**
+
+原文保留：
 
 **KVM + venus 路线在当前内核上不可行，除非完成 virtio-gpu 的 blob 移植。**
 
