@@ -489,10 +489,39 @@ CONFIG_MEMFD_CREATE=y
 CONFIG_EXPERT=y
 ```
 
-**解法**：用 `XagaForge/android_kernel_xiaomi_mt6895`（分支 `17.0`，设备当前跑的就是这个系列）
-编译内核，defconfig 加一行 `CONFIG_UDMABUF=y`，按项目已有流程刷入。
+**解法**（2026-12-11 修正，比原先的方案省事得多）：
 
-完整记录见 [`gpu/FINDING-venus-needs-udmabuf.md`](gpu/FINDING-venus-needs-udmabuf.md)。
+原以为要重编整个内核并刷 boot.img。实际核查后发现 **virtio-gpu 是 `.ko` 模块，
+不在内核本体里** —— 所以可能只需要加一个模块。
+
+### 核查结论
+
+| 检查项 | 结果 | 依据 |
+|---|---|---|
+| virtio-gpu 是否模块 | ✅ 是 | `Image` 里 `virtio_pci`/`virtio_gpu` 字符串均为 0 次 |
+| `CONFIG_MODVERSIONS` | ✅ 开启 | `Image` 里有 `__kcrctab_gpl` + `disagrees about version of symbol` |
+| udmabuf 所需导出符号 | ✅ **全部齐备** | 12/14 命中，缺的 2 个是内联函数/类型名 |
+| GPL 许可要求 | ✅ 满足 | 源码本身就是 `MODULE_LICENSE("GPL v2")` |
+
+### 剩下两个待解决项
+
+1. **符号 CRC**（因为 MODVERSIONS 开着）
+   `Module.symvers` 本质是「符号名 → CRC」映射表，而每个现成 `.ko` 自己也带
+   `__versions` 段。udmabuf 用的符号大多是通用符号，别的模块很可能也引用，
+   **可以从设备上的 `.ko` 反查 CRC**。
+
+2. **内核头文件**
+   最好从 Pandora 源码提取；否则用 XagaForge 的 5.10 树试
+   （udmabuf 只用极稳定的接口，同基座下大概率兼容）。
+
+### 完整文档
+
+- [`gpu/FINDING-venus-needs-udmabuf.md`](gpu/FINDING-venus-needs-udmabuf.md) —— 根因与机制
+- [`gpu/FINDING-virtio-is-module.md`](gpu/FINDING-virtio-is-module.md) —— virtio 模块化的发现
+- [`gpu/FINDING-udmabuf-symbols-ok.md`](gpu/FINDING-udmabuf-symbols-ok.md) —— 符号可行性验证
+- [`gpu/FINDING-pandora-kernel-package.md`](gpu/FINDING-pandora-kernel-package.md) —— 内核包分析
+- [`gpu/CHECKLIST-pandora-flash.md`](gpu/CHECKLIST-pandora-flash.md) —— 刷入前提核查
+- [`gpu/PLAN-enable-udmabuf.md`](gpu/PLAN-enable-udmabuf.md) —— 实施方案
 
 ### 其他已知限制
 
