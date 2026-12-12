@@ -1,11 +1,51 @@
 # Windows ARM64 guest 构建方案（2026-12-12）
 
-> 状态：**素材已全部备齐并校验通过；构建因本机磁盘不足而暂停。**
-> 本文记录已验证的事实、完整的可执行步骤、以及当前的两个硬阻断。
+> 状态：**ISO 已构建并验证通过（4.27 GB）。** 磁盘安装待手机恢复在线。
 
 ---
 
-## 0. 本轮最重要的发现：Windows 侧 GPU 通路找到了
+## ✅ 里程碑：ISO 构建成功（2026-12-12 22:16）
+
+| 项 | 值 |
+|---|---|
+| 文件名 | `26100.1_PROFESSIONAL_ARM64_EN-US.ISO` |
+| 大小 | **4,265,445,376 B（4.27 GB）** |
+| sha256 | `4945ebf29a3268c4cd84711cc5817be07494278238f4c6280c968f78d4f55b7d` |
+| 格式 | UDF 1.02，VolumeId `26100.1_ARM64_EN-US` |
+| **ARM64 UEFI 引导** | **`efi/boot/bootaa64.efi`（2,622,784 B）✅** |
+| `sources/install.wim` | 3,520,950,655 B，**Index 1 = Windows 11 Professional（Edition ID `Professional`）** |
+| `sources/boot.wim` | 465,806,672 B |
+| 存放 | 本机 `D:\xaga-win\`；WSL `~/winbuild/standalone/converter/` |
+
+构建命令（**已实测可跑通**）：
+
+```bash
+cd ~/winbuild/standalone/converter
+./convert.sh wim ~/winbuild/pkg 0
+# → 26100.1_PROFESSIONAL_ARM64_EN-US.ISO
+```
+
+### 构建前必须腾出 WSL 内部空间（关键教训）
+
+第一次构建**失败**，报 `Error syncing data to WIM file: Input/output error` +
+一串 `Bus error`。根因不是脚本，是**磁盘**：WSL 的 `ext4.vhdx` 在 C: 上，
+C: 只剩 2.13 GB，vhdx 无法再增长。
+
+清掉 WSL 内可重建的产物后一次通过：
+
+| 删除项 | 回收 |
+|---|---|
+| `~/xaga-gpu/{clean,grow,ubuntu-arm64,ubuntu-fixed}.raw`、`u2510.img`、`*.raw.gz` | ~10.2 GB |
+| `~/qemu-android-work`（QEMU 构建目录，可用 `SRC_PATH=~/xaga-gpu/qemu-11.1.2` 重建） | 6.0 GB |
+| `~/ksrc`、`~/ndk.zip` | 1.7 GB |
+
+WSL 内部占用 41 GB → 24 GB，构建期间峰值只到 27 GB。
+
+> 注：删的 raw 镜像在设备 `/data/local/tmp/vm/` 上都还有正本。
+
+---
+
+## 1. Windows 侧 GPU 通路：viogpu3d（本轮最重要发现）
 
 之前判断「Windows guest 没有 virtio-gpu 驱动，GPU 加速无从谈起」——**这个判断是错的**。
 
@@ -201,32 +241,14 @@ DXVK 会走 Vulkan = `vulkan_virtio.dll` = Venus → virtio-gpu → 宿主 Mali�
 
 ---
 
-## 3. 当前两个硬阻断（2026-12-12 21:50 实测）
+## 3. 当前阻断（2026-12-12 22:25 更新）
 
-### 阻断 A：本机磁盘不足 —— 构建需要约 25 GB 临时空间
+### 阻断 A：~~本机磁盘不足~~ —— **已解除**
 
-| 盘 | 可用 |
-|---|---|
-| C: | **2.13 GB** |
-| D: | 9.88 GB |
+通过清理 WSL 内部可重建产物解决（见开头「构建前必须腾出 WSL 内部空间」）。
+ISO 已产出并校验。
 
-构建峰值需求：`pkg 8.3G` + `ISODIR ~10G` + `ISO ~5G` ≈ **23 GB**
-（WSL 的 ext4.vhdx 在 C:，已 42.3 GB 且无法再增长）
-
-**已尝试且无效：**
-- 清理 `C:\ProgramData\Package Cache`、Temp、回收站 → 回收 0 字节（本来就不大）
-- `Dism /Online /Cleanup-Image /StartComponentCleanup` → **需要管理员权限（错误 740）**
-- C: 上 `pagefile.sys` 占 **19 GB**，改小/移到 D: 可释放约 15 GB，但**需要重启**
-
-**可行解法（按代价排序）：**
-1. 以管理员身份跑 `Dism /Online /Cleanup-Image /StartComponentCleanup /ResetBase`（通常回收 3~8 GB，免重启）
-2. 把 `pagefile.sys` 移到 D:（D: 设 8G，C: 设 2G）→ **释放约 15 GB**，需重启
-3. 清 `D:\Administrator\Documents`（22.1 GB）或 `下载`（9.9 GB）里的旧文件
-4. 把 WSL 发行版整体迁到 D:（需 D: 先有 ≥45 GB 空闲）
-
-**清出 ≥20 GB 后，2.2 / 2.3 两步可一次跑完。**
-
-### 阻断 B：xaga 手机离线 —— 无法真机验证
+### 阻断 B：xaga 手机离线 —— 无法真机安装
 
 - `192.168.31.26` **ARP 无条目、全 65535 端口无监听**（实测扫描 18 秒，0 命中）
 - 之前能连的 `:42855`（无线调试）已失效
@@ -237,15 +259,24 @@ DXVK 会走 Vulkan = `vulkan_virtio.dll` = Venus → virtio-gpu → 宿主 Mali�
 **需要在手机上确认：开机 + 连回 Wi-Fi + 重新打开「无线调试」**（重启后端口会变，
 新端口需要用端口扫描重新发现）。
 
+手机回来后一条命令即可开工：
+
+```bash
+cd gpu/scripts
+./win-arm64-install.sh -s <serial> --iso /d/xaga-win/26100.1_PROFESSIONAL_ARM64_EN-US.ISO
+```
+
 ---
 
-## 4. 已完成的、不依赖设备的成果
+## 4. 已完成清单（不依赖设备的全部做完）
 
 | 项 | 状态 |
 |---|---|
 | Windows 11 24H2 ARM64 build 26100.10251 UUP 全集 | ✅ 67/67 文件，sha1 全通过，8.3 GB |
-| UUP 下载脚本（含链接过期自动重生成 + 校验） | ✅ `dl_uup2.sh`，实测一轮下完 |
+| UUP 下载脚本（含链接过期自动重生成 + 校验） | ✅ `gpu/scripts/uup-download.sh`，实测一轮下完 |
+| **Windows 11 ARM64 安装 ISO** | ✅ **4.27 GB，含 bootaa64.efi，Index 1 = Professional** |
 | viogpu3d ARM64X 签名驱动包 | ✅ 已下载解包核对 |
 | viogpudo ARM64 显示驱动包 | ✅ 已下载 |
+| **一键安装脚本** | ✅ `gpu/scripts/win-arm64-install.sh`（建盘 + 挂 ISO + 启动 + VNC + 驱动步骤提示） |
 | Windows ARM64 QEMU 启动参数 + 坑 | ✅ 见 §2.4 |
 | viogpu3d 安装 + DXVK 步骤 | ✅ 见 §2.5 / §2.6 |
