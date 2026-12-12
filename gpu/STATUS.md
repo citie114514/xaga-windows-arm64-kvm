@@ -1,12 +1,56 @@
 # GPU 加速进度（诚实版）
 
-> 最后更新：**2026-12-12**（上一版 2026-12-11）
+> 最后更新：**2026-12-12 晚**（上一版 2026-12-12 下午）
 >
 > **本文严格区分「已实测」与「待验证」。** 写代码很容易，把没验证的说成验证过才是害人。
 
 ---
 
-## ⚠️ 2026-12-12 顶部更正（请先读这段）
+## ✅ 2026-12-12 晚 重大更正：Windows 侧 GPU 通路找到了
+
+**之前判断「Windows guest 没有 virtio-gpu 驱动，GPU 加速无从谈起」—— 这个判断是错的。**
+
+[`utmapp/viogpu-wddm`](https://github.com/utmapp/viogpu-wddm) **v0.6（2026-11-17）**
+提供**已签名**的 ARM64X 驱动包，`viogpu3d` 的 INF 直接注册：
+
+- **Neptune UMD**（`neptune_umd.dll`）= Mesa 的 Direct3D over virtio
+- **Venus Vulkan ICD**（`virtio_icd.json` → `vulkan_virtio.dll`）
+
+release note 原话：**「Vulkan (Venus) works out of the box」**，且 Vulkan 驱动已包成
+**ARM64X**，x64 模拟的 Vulkan 应用（含多数 Steam 游戏）也能用 Venus。
+
+**Windows 侧完整链路：**
+
+```
+D3D9/10/11 应用
+  → DXVK（旁置 d3d9.dll / d3d11.dll）
+  → vulkan_virtio.dll（Venus ICD）
+  → virtio-gpu（QEMU venus=on）
+  → 宿主 Mali-G610 Vulkan
+```
+
+不需要自建 VS2022 + WDK，直接用官方签名包。
+完整方案见 [`WINDOWS-ARM64-PLAN.md`](WINDOWS-ARM64-PLAN.md)。
+
+### 镜像素材已备齐并校验
+
+| 项 | 值 |
+|---|---|
+| 版本 | Windows 11 24H2 **build 26100.10251 arm64** Professional en-us |
+| UUP 文件 | **67 个，8.3 GB** |
+| 校验 | **sha1 全通过：ok=67 / bad=0 / miss=0** |
+| 驱动 | `viogpu3d-arm64x-signed.zip`（2.78 MB）+ `viogpudo-arm64-signed.zip` |
+
+### 当前两个硬阻断
+
+| # | 阻断 | 现状 |
+|---|---|---|
+| A | **本机磁盘不足** | C: 2.13 GB / D: 9.88 GB；构建需约 **23 GB** 临时空间 |
+| B | **xaga 手机离线** | `192.168.31.26` ARP 无条目、全 65535 端口 0 监听 |
+
+---
+
+## ⚠️ 2026-12-12 下午 更正（请先读这段）
 
 **「宿主自己从 `/dev/dma_heap/*` 分配再导入」不能解决 KVM 下的 venus 问题。**
 2026-12-11 那版把它当成出路，**实测走不通**：那条路解决的是「vrend 需要一块可用的
