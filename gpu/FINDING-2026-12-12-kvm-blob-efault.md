@@ -188,3 +188,69 @@ venus 的数据 blob 必须由宿主 Vulkan 驱动提供一个可 export 的对�
 | `/data/local/tmp/venus2/libepoxy.so` | `/data/local/tmp/venus/libepoxy.so` |
 | `/data/local/tmp/venus2/virgl_render_server` | `/data/local/tmp/venus/virgl_render_server` |
 | `/data/local/tmp/qemu-a64/qemu-system-aarch64` | `qemu-shm3-aarch64`（memfd+SHM shim，venus 可起） |
+
+## 8. 【2026-12-12 14:15 终局】四类 blob 全部实测到底，唯一缺口是「必须有一个 fd」
+
+| blob 路线 | guest 内核 | QEMU | renderer | 结论 |
+|---|---|---|---|---|
+| HOST3D + blob_id≠0 | 接受 | 原样转发 | `create_resource_from_device_memory` → 查宿主对象 → Mali `exportable=0` | ❌ `failed to look up object N of type 8` |
+| HOST3D + blob_id=0 | 接受 | 原样转发 | `create_resource_from_shm`（renderer 自己造 shmem） | ✅ 这就是初始化 blob，venus 能起 |
+| GUEST(1) 手写 ioctl | **接受**（create + VIRTGPU_MAP + mmap 三种 flags 全通，写入回读一致） | 需 iovec | `create_from_iov` | ⚠️ QEMU 改写后 renderer 报 `invalid res_id 5` |
+| GUEST_VRAM(4) | **EINVAL 拒绝** | — | — | ❌ 内核不支持 |
+
+### 最后一道墙的精确位置
+
+`virglrenderer/src/venus/vkr_device_memory.c:22`：
+
+```c
+static bool
+vkr_get_fd_info_from_resource_info(struct vkr_context *ctx,
+                                   const VkImportMemoryResourceInfoMESA *res_info,
+                                   VkImportMemoryFdInfoKHR *out)
+{
+   struct vkr_resource *res = vkr_context_get_resource(ctx, res_info->resourceId);
+   if (!res) {
+      vkr_log("failed to import resource: ctx=%u invalid res_id %u",
+              ctx->ctx_id, res_info->resourceId);
+      vkr_context_set_fatal(ctx);
+      return false;
+   }
+   switch (res->fd_type) {
+   case VIRGL_RESOURCE_FD_DMABUF: handle_type = DMA_BUF_BIT_EXT; break;
+   case VIRGL_RESOURCE_FD_OPAQUE: handle_type = OPAQUE_FD_BIT;    break;
+   default: return false;      /* ← SHM / INVALID 在这里出局 */
+   }
+   ...
+}
+```
+
+venus 的**每一个** Vulkan 内存分配（`vkAllocateMemory`）都要求
+`VkImportMemoryResourceInfoMESA{resourceId}` 指向一份**有 fd 的资源**，
+且 fd 只能是 dma-buf 或 opaque。Mali 厂商驱动：
+`features=0x4 exportFromImported=0x0 exportable=0` —— 两者都提供不了。
+
+### 为什么 QEMU 改写 blob_mem 也不行
+
+QEMU 把 HOST3D 改成 GUEST 后，renderer 侧确实走 `create_from_iov()` 建出了资源，
+但 venus 客户端随后发出的 `vkAllocateMemory` 仍然带 `VkImportMemoryResourceInfoMESA`，
+而这份 iovec 资源在 renderer 里 `fd_type = INVALID`（没有 fd），
+`default: return false` → `invalid res_id 5` → CS fatal。
+
+**结论：venus on Mali 需要宿主驱动具备 dma-buf export，这是硬前提。**
+任何 QEMU 侧/guest 侧改写都绕不过这条，因为协议要求 fd。
+
+### 唯一还理论可行的方向（未做）
+
+在 **virglrenderer 内**给 iovec 资源伪造一个 fd：
+用 `memfd` + `UDMABUF` 把 guest 的 iov 页导入宿主 Vulkan
+（`vkr_udmabuf_get_fd_info_from_allocation_info` 里已有现成代码路径，
+但需要 host 内核 `CONFIG_UDMABUF`，而 Pandora 内核未设且 udmabuf 加载必 panic，
+见 `FINDING-udmabuf-panic.md`）。→ 这条路已被设备内核条件堵死。
+
+### 已确证的正面成果（可以直接写进 README）
+
+1. venus guest ICD 在 KVM 下**能枚举**：`api 1.1.177`、`Virtio-GPU Venus (Mali-G610 MC6)`、
+   `driverID=DRIVER_ID_MESA_VENUS`、`conformanceVersion=1.4.0.0`。
+2. `kvm run failed Bad address` 通过 QEMU shim **彻底消除**（计数 0）。
+3. Vulkan buffer **首次**做到 分配 + vkMapMemory + 写入 + 回读校验全通（4096 B）。
+4. guest 内核接受 GUEST(1) blob 并支持完整 mmap 语义（可直接用于其它方案）。
