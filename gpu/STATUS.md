@@ -1,23 +1,48 @@
 # GPU 加速进度（诚实版）
 
-> 最后更新：**2026-12-11**（上一版 2026-12-10）
+> 最后更新：**2026-12-12**（上一版 2026-12-11）
 >
 > **本文严格区分「已实测」与「待验证」。** 写代码很容易，把没验证的说成验证过才是害人。
 
 ---
 
+## ⚠️ 2026-12-12 顶部更正（请先读这段）
+
+**「宿主自己从 `/dev/dma_heap/*` 分配再导入」不能解决 KVM 下的 venus 问题。**
+2026-12-11 那版把它当成出路，**实测走不通**：那条路解决的是「vrend 需要一块可用的
+宿主显存」，而 venus 的数据 blob 需要的是「宿主 Vulkan 驱动 export 出一个可被 guest
+引用的对象」。Mali 厂商驱动 `exportable=0`，这一步**在驱动层面就不存在**。
+
+2026-12-12 当天把四条路线全部走到终点，得到唯一硬结论：
+
+```
+vkr: ext mem dma_buf: features=0x4 exportFromImported=0x0 compatible=0x200 exportable=0
+vkr: failed to look up object 7 of type 8
+vkr: vkBindBufferMemory2 resulted in CS error
+```
+
+**KVM + venus 在 Mali-G610 上的唯一障碍是宿主驱动缺 `EXPORTABLE` 能力。**
+与 guest 内核、KVM memslot、`blob_mem` 取值、`ram_device_ptr` 全部无关。
+完整证据链见 [`FINDING-2026-12-12-kvm-blob-efault.md`](FINDING-2026-12-12-kvm-blob-efault.md)。
+
+同时当天也拿到两个**真实进展**（不是推论，是实测数字）：
+
+| 进展 | 证据 |
+|---|---|
+| KVM 下 `kvm run failed Bad address` **彻底消除** | 计数 = 0（此前每次必崩） |
+| Vulkan buffer 首次做到 分配+映射+写入+回读 全通 | `buf 4096 B : alloc 0.1 ms map 3.0 ms`、`R ok: v[0]=0 v[last]=255` |
+
+---
+
 ## 一句话现状
 
-**三条路线，两条已通，第三条的地基已打通：**
+**三条路线，两条已通，第三条卡在宿主驱动能力上：**
 - **Vulkan + root**（PanVK）→ ✅ vkcube 跑过
 - **OpenGL + 无 root**（厂商 Mali + vrend）→ ✅ **2026-12-10 打通**，有桌面、有跑分、有截图
-- **Vulkan + 无 root**（厂商 Mali + venus）→ 🟡 **2026-12-11 推翻旧结论**：不是「堵死」，
-  而是「宿主自己分配 dma-buf 再导入」。分配已通，映射仍断（详见下方与
-  [`FINDING-venus-mali-import-fix.md`](FINDING-venus-mali-import-fix.md)）
-
-> ⚠️ **2026-12-11 更正**：本文件上一版断言「厂商 Mali 不能导出 dma-buf ⇒ 路线 ③ 堵死」。
-> 这个推论**不成立** —— 不能导出不等于不能用，宿主可以从 `/dev/dma_heap/*` 自己分配再导入。
-> 已在设备上实测通过（root 与非 root 均可）。
+- **Vulkan + 无 root**（厂商 Mali + venus）→ 🔴 **2026-12-12 定位到唯一根因**：
+  宿主 Mali `exportable=0`，venus 数据 blob 无法建立。枚举通、单 buffer 通，
+  多 buffer / 真实渲染在 `vkBindBufferMemory2` 断（详见
+  [`FINDING-2026-12-12-kvm-blob-efault.md`](FINDING-2026-12-12-kvm-blob-efault.md)）
 
 ---
 
