@@ -1,0 +1,18 @@
+[binaries]
+c = '/home/citie/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang'
+cpp = '/home/citie/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++'
+ar = '/home/citie/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar'
+strip = '/home/citie/android-ndk-r27b/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip'
+pkg-config = 'pkg-config'
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+[built-in options]
+c_link_args = ['-llog', '-landroid']
+cpp_link_args = ['-llog', '-landroid']
+
+[properties]
+needs_exe_wrapper = true
+pkg_config_libdir = '/home/citie/qemu-android-work/deps/lib/pkgconfig:/home/citie/xaga-gpu/prefix-virgl-static/lib/pkgconfig:/home/citie/xaga-gpu/prefix-android/lib/pkgconfig'

@@ -62,7 +62,7 @@ NEW = """   if (fd_type == VIRGL_RESOURCE_FD_DMABUF) {
        * 返回 0 是预期行为而不是错误。这里跳过尺寸检查。
        */
       const bool allow_zero = getenv("VKR_ALLOW_ZERO_SIZE_FD") != NULL;
-      if (!allow_zero && (dma_buf_size < 0 || (uint64_t)dma_buf_size < blob_size)) {
+      if (dma_buf_size < 0 || ((uint64_t)dma_buf_size < blob_size && !allow_zero)) {
          vkr_log("mem dma_buf_size %lld < blob_size %" PRIu64, (long long)dma_buf_size,
                  blob_size);
          close(fd);
