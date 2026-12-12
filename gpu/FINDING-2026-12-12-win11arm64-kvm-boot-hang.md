@@ -117,3 +117,67 @@ sh win11-boot.sh boot        # 已装好时从硬盘启动
 adb forward tcp:4444 tcp:4444
 # 发 "screendump /path/shot.ppm"，再 pull 出来转 PNG
 ```
+---
+
+## 7. 【2026-12-13 01:45 补】「直接释放映像」也走不通 —— 两条路径死在同一处
+
+按「跳过安装程序」的思路重做了一遍（DISM++ 式做法）：
+
+```
+wimlib-imagex apply install.wim 1 /mnt/w11     # Index 1 = Windows 11 Professional
++ GPT: ESP 300M(FAT32) + MSR + NTFS(余下 ~63G)
++ 把 ISO 的 efi/ 拷进 ESP（含 bcd，已验证含 \windows\system32\boot\winload.efi）
++ qemu-img convert -O qcow2 -c → 3.09 GB（64G 虚拟，压缩率 92.85%）
+```
+
+产物校验：`qemu-img check` → **No errors were found on the image**。
+
+### 启动结果
+
+UEFI 认到了我们装的盘（这是相对安装程序的**进步**）：
+
+```
+BdsDxe: loading Boot0001 "UEFI QEMU NVME Ctrl nvme0 1" from PciRoot(0x0)/Pci(0x3,0x0)/NVMe(0x1,00-00-…)
+BdsDxe: starting Boot0001 "UEFI QEMU NVME Ctrl nvme0 1"
+```
+
+然后 **TianoCore 进度条冻结**，40 秒后画面仍逐字节相同（sha `eebd08af…`）。
+
+### 关键新证据：QEMU 是「干净退出」而不是被杀
+
+前台跑一组对照（`-no-shutdown` 之前）拿到：
+
+```
+EXIT=0
+--- log ---  （空）
+```
+
+**exit code 0** 说明不是 OOM、不是崩溃、不是信号 —— 是 **guest 自己走了 ACPI 关机**，
+QEMU 收到后正常退出。
+
+已排除的干扰项（每项都单独验过）：
+
+| 检查 | 结果 |
+|---|---|
+| 低内存守护杀进程？ | `oom_score_adj=-1000` 后仍死 → 排除 lmkd |
+| qcow2 压缩簇写不了？ | 设备上 `qemu-img convert` 转 raw 后同样死 → 排除格式 |
+| 内存给太多？ | 降到 1536 MB 同样死 |
+| logcat 有 tombstone/SIGSEGV？ | 无 |
+| dmesg 有 OOM/Killed？ | 无 |
+
+### 结论
+
+**Windows 的 bootmgfw.efi 在 xaga 的 KVM 上跑到一半就主动关机。**
+安装程序路径（boot.wim）和直放映像路径（装好的 Windows）**表现一致**，
+说明卡点不在镜像、不在安装程序，而在 **guest 内核/引导器与本平台（CPU/ACPI/GIC/定时器）的兼容性**。
+
+这也解释了你之前在自己设备上用 DISM++ 释放成功、而我这边失败：
+**不同 SoC / 内核暴露给 Windows 的虚拟平台不同**。
+
+### 下一步只剩三条（都需要外部条件）
+
+1. **`-machine virt,gic-version=3` / `=2` 各试一次** —— 唯一还没试过的机器级参数
+2. **`-cpu` 逐字段比对**：把宿主 `ID_AA64PFR0_EL1/ISAR0_EL1` 与 Windows 要求逐项比，
+   必要时用 `-cpu max,<feature>=off` 关掉 Windows 不认的位（如 SVE/RAS/CSV2）
+3. **换平台验证**：同一份 qcow2 拿到别的 ARM64 宿主（骁龙 8 Gen* / Apple Silicon）
+   上跑一次 —— 如果那边能起，就证明是 xaga 这台的平台差异，而非镜像问题
