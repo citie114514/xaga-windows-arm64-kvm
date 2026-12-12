@@ -6,6 +6,22 @@
 
 ---
 
+## 🔴 2026-12-13 00:30 最新：Windows 11 ARM64 在 xaga KVM 上**起不来**
+
+真机跑了 4 种组合（virtio-gpu/ramfb × cpu host/max），全部失败：
+
+- UEFI 能起来、能识别 ISO（`FS1: USB(0x2,0x0)/VenMedia(…CD00)` UDF 分区）
+- `\efi\boot\bootaa64.efi` 存在（2,622,784 B，`dir` 实测）
+- 但 Windows bootmgr **卡死**：qemu CPU 103% 空转，`read_bytes` 停在 68,513,792 B 不再增长
+- qemu stderr 空、serial 空、dmesg 无 KVM 报错
+
+**障碍顺序要更正**：原以为「能启动 → GPU 不行」，实际是
+「UEFI 能启动 → bootmgr 卡死 → 连 GPU 都轮不到」。
+
+详见 [`FINDING-2026-12-12-win11arm64-kvm-boot-hang.md`](FINDING-2026-12-12-win11arm64-kvm-boot-hang.md)。
+
+---
+
 ## ✅ 2026-12-12 晚 重大更正：Windows 侧 GPU 通路找到了
 
 **之前判断「Windows guest 没有 virtio-gpu 驱动，GPU 加速无从谈起」—— 这个判断是错的。**
