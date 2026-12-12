@@ -181,3 +181,54 @@ QEMU 收到后正常退出。
    必要时用 `-cpu max,<feature>=off` 关掉 Windows 不认的位（如 SVE/RAS/CSV2）
 3. **换平台验证**：同一份 qcow2 拿到别的 ARM64 宿主（骁龙 8 Gen* / Apple Silicon）
    上跑一次 —— 如果那边能起，就证明是 xaga 这台的平台差异，而非镜像问题
+
+---
+
+## 8. 【2026-12-13 02:35】换上「安装后系统自带的 bootmgfw.efi」仍然一样
+
+对照你之前 Pi 会话里验证过的配方（`dism /Apply-Image` → `bcdboot` 写引导 →
+LabConfig 绕过 TPM → 注入 virtio 驱动 → 校验 `bootmgfw.efi` 是 ARM64），
+我把能对上的部分都做了：
+
+| 配方项 | 我这边 |
+|---|---|
+| wimlib apply install.wim 1 | ✅ 8.3 GB，17786 文件 |
+| **bootmgfw.efi 必须是 ARM64 且来自装好的系统** | ✅ 从 `Windows/Boot/EFI/bootmgfw.efi` 取出，**2,622,784 B**，放到 ESP 的 `\efi\boot\bootaa64.efi` 与 `\efi\microsoft\boot\bootmgfw.efi` |
+| BCD | ⚠️ 没有 Windows 的 `bcdboot`，用 ISO 自带那份（已验证含 `\windows\system32\boot\winload.efi`） |
+| LabConfig 绕 TPM | ❌ **没成功**：`hivexsh` 的 `setval` 是「行式输入」语法，我先按 `setval <key> <type> <value>` 写导致 `nrvals` 报错；**收尾时未落进 hive** |
+| 注入 virtio ARM64 驱动 | ❌ 没做（我们走 nvme + usb-storage，装系统不需要） |
+
+### 实测结果
+
+```
+BdsDxe: starting Boot0001 "UEFI QEMU NVME Ctrl nvme0 1"
+→ TianoCore 进度条，40 秒后截图 sha 仍是 eebd08af…（与换 bootmgfw 之前一模一样）
+```
+
+**换成真正的 bootmgfw.efi 后画面逐字节相同** —— 说明卡死点不在引导文件来源。
+
+### 现在最可疑的两项（按优先级）
+
+1. **LabConfig 没写进去** —— Windows 11 在没有 TPM 2.0 / Secure Boot 的平台上，
+   `bootmgfw` 之后的第一道检查就是 TPM，失败会直接重启/关机（与我们看到的
+   `EXIT=0`「guest 自己 ACPI 关机」完全吻合）。**这是首要怀疑，且已知修法**：
+   用 `reged -I`（chntpw 自带，已装）导入 .reg：
+   ```
+   [HKEY_LOCAL_MACHINE\SYSTEM\Setup\LabConfig]
+   "BypassTPMCheck"=dword:00000001
+   "BypassSecureBootCheck"=dword:00000001
+   "BypassRAMCheck"=dword:00000001
+   "BypassCPUCheck"=dword:00000001
+   ```
+   ```bash
+   reged -I <挂载的 SYSTEM hive> 'HKEY_LOCAL_MACHINE\SYSTEM' labconfig.reg
+   ```
+2. **BCD 差异** —— `bcdboot` 生成的 BCD 会带 `{default}` 指向刚装的系统、
+   并写好 `device`/`osdevice` 分区 GUID；ISO 那份的默认项是 *Windows Setup*(ramdisk)。
+   UEFI 若默认选了 Setup 项，就会去找不存在的 `boot.wim` → 失败。
+
+### 结论（本轮定论）
+
+**不是镜像问题、不是引导文件问题、不是 qcow2/raw 问题、不是 OOM 问题。**
+剩下就是「Windows 11 的启动前检查（TPM/SecureBoot）没过」+「BCD 默认项可能指向 Setup」。
+两项都是已知、可离线修的具体项，不需要再来回猜。
