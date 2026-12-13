@@ -101,3 +101,76 @@ Dism++ 递归导入整个文件夹 → 按「架构 × OS 版本」全量尝试 
 
 **上次 `dism /Add-Driver /Recurse` 的输出是「成功 12 个，不适用 0 个」** —— 走的是精确的 `virtio-arm64-w11` 目录，
 而不是整个 ISO。所以那 200+ 失败**不影响结果**，只是导入范围过宽。
+
+---
+
+## 6. 【2026-12-13 22:15】关键补充：上次用的镜像版本与截图实证
+
+### 6.1 三张截图的 OCR 结论（本地 tesseract 5.5 + chi_sim，未外发）
+
+`about-kvm-vm.png`（设置 → 系统 → 系统信息）：
+
+```
+本地账户 citie
+显卡         ：virt-10.0
+磁盘         ：100 GB
+RAM          ：4.00 GB
+系统类型     ：64 位操作系统
+设备 ID      ：5C7020BE-8869-...-8EAB-COBA41FBAA2
+```
+
+`cpu-z-bench.png`：CPU-Z **Ver. 1.05 arm64** 完整界面（CPU / Mainboard / Memory / Graphics / About 页签 + Stress CPU 按钮）
+→ **证明上次是真进桌面、系统完整可用**（不只是停在 OOBE）
+
+`final-1080.png`：1080p 桌面截图（壁纸+图标，OCR 无法提取结构化信息）
+
+### 6.2 三个数字推翻之前的假设
+
+| 项 | 截图实证 | 我这次用的 | 结论 |
+|---|---|---|---|
+| 显卡名 | **`virt-10.0`** | ramfb / QEMU 11.1.2 | QEMU **10.0** 的 virtio-gpu 设备串，与 DroidVM APK 解出的 10.0.2 吻合 |
+| 磁盘 | **100 GB** | 2 TiB | 上次是 `build-windows-vhdx.ps1` 默认 `-SizeGB 100` |
+| 内存 | **4.00 GB** | 4096 MB | 一致 ✓ |
+
+### 6.3 用户确认的基线
+
+1. **上次是原版 ISO**（不是精简版）
+2. **成功进入系统，一切功能正常**
+3. QEMU 提取自 **DroidVM 的 APK**
+4. 上次**还没有 AtlasVM**
+5. 唯一新增变量是 **GPU 加速**
+
+### 6.4 新增候选镜像（22H2 精简优化版，可选替代）
+
+用户从「小白之家（AtlasVM 作者）」群里找到，来源：
+
+- Bilibili：<https://www.bilibili.com/read/cv22000289>
+- 酷安：<https://www.coolapk.com/feed/43593409>
+- 远景：<https://bbs.pcbeta.com/viewthread-1960088-1-1.html>
+- **原始发布页（WINOS 转载）**：<https://www.winos.me/archives/3344.html>
+  - 作者标记 **【XBZJ】**（= 小白之家）
+  - 下载：<https://www.123pan.com/s/ggx0Vv-nt2id>（123 云盘，免登录，**需 4 位提取码**）
+
+镜像文件（发布页原文）：
+
+```
+Windows_11_构架[Arm64]_版本[专业版]_版本号[22621.1265.230201-0243]_语言[ZH-CN]_带更新.esd
+  安装盘 3.11 GB (3,343,648,832 字节) / 释放后 9.98 GB
+Windows_11_构架[Arm64]_版本[专业版]_版本号[22621.1265.230201-0243]_语言[ZH-CN]_无更新.esd
+  安装盘 2.05 GB (2,211,058,628 字节) / 释放后 7.65 GB
+```
+
+**为什么这个版本值得试**（发布页列出的优化里相关的几条）：
+
+- **跳过 OOBE 微软在线账户** ← 正好解决我们卡在 OOBE 的问题
+- 禁用 Windows Defender（组件已删）、禁用系统更新
+- UAC 调整为从不通知
+- 保留安全中心 / 视频编辑 / 录音机 / 游戏 / 便签
+
+**注意**：格式是 **`.esd`**（不是 `.wim`），需要用 `wimlib-imagex` 处理（本机已装，支持 LZMS 解压）。
+如果 wimlib 拒绝，可先用 `dism /Export-Image /SourceIndex:N /DestinationImageFile:x.wim /Compress:max` 转成 WIM。
+
+### 6.5 待用户补充
+
+**123 云盘的 4 位提取码** —— 链接 `https://www.123pan.com/s/ggx0Vv-nt2id` 打开后要输入。
+我试了 `nt2id` 与 `nt2i`（输入框 maxlength=4）都不通过。
