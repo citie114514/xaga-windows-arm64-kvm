@@ -384,3 +384,67 @@ Elements 列表        26000010 已消失
 直接进入装好的 Windows —— 也才第一次有机会摸到 venus / DXVK。
 
 复现脚本：`gpu/scripts/bcd-fix.py`（构造 + 写入 + 回读）
+
+---
+
+## 11. 【2026-12-13 14:10】**KVM 路线实质突破：Windows 11 ARM64 内核已在 xaga 上运行**
+
+BCD 改造（第 10 节）推送后在真机启动，**第一次穿过 bootmgfw**。
+
+### 11.1 画面变化
+
+| | 画面 | 截图 sha256 前 12 |
+|---|---|---|
+| 改造前（所有尝试） | TianoCore splash 冻结 | `eebd08afabe7` |
+| 改造后 | **`Display output is not active.`** | `08033d1cc82e` |
+
+`Display output is not active.` 是 bootmgfw **把图形输出移交给 OS loader** 时的标准提示。
+
+### 11.2 IO 从「静止」变成「持续读写」
+
+```
+改造前：read_bytes 停在 68,513,792 整 4 分钟不动
+改造后 45 秒内：
+  rchar  1,245,750,377 → 1,322,039,728   (+76 MB 读)
+  wchar    569,466,416 →   723,926,168   (+154 MB 写)
+qcow2 文件  4,020,926,464 → 4,387,176,448 (+366 MB 增长，mtime 持续更新)
+```
+
+### 11.3 决定性证据：guest 在 Windows 内核态
+
+QEMU monitor `info registers` 直读（非推断）：
+
+```
+PC=fffff8024cd81af8
+PSTATE=00000000600011c4 -ZC- EL1t
+X18=fffff80245830000
+X06=ffffbf02406b7420
+X19=ffffbf02406b7010
+```
+
+三条独立判据都指向 Windows 内核：
+
+1. **PC 落在 `fffff802…`** —— Windows ARM64 的内核地址段；edk2/UEFI 跑在低地址，不会在这里
+2. **`EL1t`** —— Exception Level 1 + SP_EL0（线程模式），内核正在跑用户线程上下文
+3. **`X18 = fffff80245830000`** —— Windows ARM64 固定把 X18 用作 **KPCR**（Kernel Processor
+   Control Region）指针，地址形态完全吻合
+
+### 11.4 当前卡点（下一层）
+
+```
+Windows 内核 ✅ 在跑
+├─ 显示：黑屏 —— virtio-gpu 没有 Windows ARM64 显示驱动
+│        需要 utmapp/viogpu-wddm 的 viogpu3d ARM64X（已签名，含 Venus Vulkan ICD）
+└─ OOBE：首次开机需要交互，画面看不到 → 必须离线注入 unattend.xml
+```
+
+两者都要改 `win11arm64.raw` 后重新 `qemu-img convert` + push（约 25 分钟/轮）。
+
+### 11.5 这条结论的复用价值
+
+**任何「Windows ARM64 on KVM」的尝试，只要用 `install.wim` 直接释放，都必须自己写引导项。**
+ISO 自带的那份 BCD 是给 Setup 用的（ramdisk + boot.wim），拿它去引导装好的系统必然失败，
+且 bootmgfw 不会给任何提示。
+
+`gpu/scripts/bcd-fix.py` 就是这件事的可复用实现：输入 GPT 的 disk/partition GUID，
+输出符合 BCD 二进制布局的 partition device element 并写入，附回读校验。
