@@ -232,3 +232,83 @@ BdsDxe: starting Boot0001 "UEFI QEMU NVME Ctrl nvme0 1"
 **不是镜像问题、不是引导文件问题、不是 qcow2/raw 问题、不是 OOM 问题。**
 剩下就是「Windows 11 的启动前检查（TPM/SecureBoot）没过」+「BCD 默认项可能指向 Setup」。
 两项都是已知、可离线修的具体项，不需要再来回猜。
+
+---
+
+## 9. 【2026-12-13 13:20】**根因找到了：BCD 默认项是 Setup，而 boot.wim 不存在**
+
+用 `hivexsh` 把 ISO 那份 `efi/microsoft/boot/bcd` **逐对象 dump 出来**，结论是硬的：
+
+### 9.1 BCD 全部 8 个对象
+
+| GUID | Description Type | 含义 |
+|---|---|---|
+| `{9dea862c-5cdd-4e70-acc1-f32b344d4795}` | `0x10100002` | **Windows Boot Manager** |
+| `{7619dcc8-fafe-11d9-b411-000476eba25f}` | `0x30000000` | **Device 对象（Ramdisk）** |
+| `{7619dcc9-fafe-11d9-b411-000476eba25f}` | `0x10200003` | **Boot Entry（Setup）** |
+| `{0ce4991b-e6b3-4b16-b23c-5e0d9250e5d9}` | `0x20100000` | Device 对象 |
+| `{4636856e-540f-4170-a130-a84776f4c654}` | `0x20100000` | Device 对象 |
+| `{7ea2e1ac-2e61-4728-aaa3-896d9d0a9f0e}` | `0x20100000` | Device 对象 |
+| `{6efb52bf-1766-41db-a6b3-0ee5eff72bd7}` | `0x20200003` | Device 对象 |
+| `{7ff607e0-4395-11db-b0de-0800200c9a66}` | `0x20200003` | Device 对象 |
+
+### 9.2 BootManager 的默认项指向谁
+
+```
+cd \Objects\{9dea862c-...}\Elements\23000003
+"Element"="{7619dcc9-fafe-11d9-b411-000476eba25f}"      ← default
+cd \Objects\{9dea862c-...}\Elements\24000001
+"Element"=hex(7):{7619dcc9-...}                        ← displayorder 也只有它一个
+```
+
+### 9.3 那个默认项到底是什么（关键）
+
+```
+{GUID}\Description        "Type"=dword:10200003
+{GUID}\Elements\11000001   device  → 尾部 UTF-16 解出 \sources\boot.wim
+{GUID}\Elements\21000001   osdevice→ 同样 \sources\boot.wim
+{GUID}\Elements\12000002   "\windows\system32\boot\winload.efi"
+{GUID}\Elements\12000004   "Windows Setup"          ← 名字就是 Setup
+{GUID}\Elements\26000010   hex(3):01                ← ramdisk 标志 = 开
+```
+
+**device element 的前 16 字节**（hex 解 GUID）：
+```
+c8 dc 19 76 fe fa d9 11 b4 11 00 04 76 eb a2 5f
+→ {7619dcc8-fafe-11d9-b411-000476eba25f}   ← 正是上表那个 Ramdisk Device 对象
+```
+
+### 9.4 结论
+
+**这张 ISO 的 BCD 里只有「Windows Setup」一个引导项，它从 ramdisk 加载
+`\sources\boot.wim`。我们只 apply 了 `install.wim`，盘上没有 `boot.wim`。**
+
+于是流程是：
+
+```
+UEFI → ESP:\efi\boot\bootaa64.efi（我们放的 bootmgfw.efi，2,622,784 B）
+     → 读 BCD → default = {7619dcc9} = Windows Setup
+     → 找 \sources\boot.wim → 不存在
+     → 停在 TianoCore splash，不再前进
+```
+
+这解释了此前**所有**现象：画面冻结、`EXIT=0`（无错可报，干净退出）、
+`read_bytes` 停在 65 MB、换 bootmgfw 无效、写 LabConfig 无效。
+
+**这也正面印证了你 Pi 会话里那句「Dism++ 释放出来的盘 ESP 是空的，必须自己
+`bcdboot`」——`bcdboot` 干的事就是新建一个指向 `\Windows\system32\winload.efi`
+的 partition 型引导项，而不是沿用 ISO 那份 Setup BCD。**
+
+### 9.5 两条修法（正在验证第一条）
+
+**A. 把 `boot.wim` 放到盘上 `\sources\boot.wim`** ← 本轮执行
+- 零格式风险，只拷文件（465 MB）
+- 一旦成功就进安装程序，配合 unattend 可全自动装完
+- 已验证：ISO 里确有 `sources/boot.wim`
+
+**B. 手工造 partition 型引导项**（等价于 bcdboot）
+- 需要把 `{7619dcc9}` 的 `11000001`/`21000001` 从 ramdisk-device 改成 partition-device，
+  并删掉 `26000010`
+- 风险：partition device element 的二进制结构需要精确构造（含分区 GUID/偏移），
+  `hivexsh` 只能写整段 hex，写错会让 BCD 彻底失效
+- 需要先找到代表我们 NTFS 分区的那 3 个 `0x20100000` device 对象各自指向哪里
