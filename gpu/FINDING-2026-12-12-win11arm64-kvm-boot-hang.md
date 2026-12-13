@@ -312,3 +312,75 @@ UEFI → ESP:\efi\boot\bootaa64.efi（我们放的 bootmgfw.efi，2,622,784 B）
 - 风险：partition device element 的二进制结构需要精确构造（含分区 GUID/偏移），
   `hivexsh` 只能写整段 hex，写错会让 BCD 彻底失效
 - 需要先找到代表我们 NTFS 分区的那 3 个 `0x20100000` device 对象各自指向哪里
+
+---
+
+## 10. 【2026-12-13 13:45】按 pybcd 的二进制结构，把 BCD 改造成真正的 partition 引导项
+
+`boot.wim` 找不到是直接原因，但真正的解法是**等价于 `bcdboot`**：把 Setup 项改造成
+指向 Windows 分区的普通引导项。这件事在没有 Windows 的机器上也能做，因为
+**BCD 的 device element 二进制格式是可推导的**。
+
+### 10.1 结构来源（不是猜的）
+
+从 [`pybcd/bcddevice.py`](https://github.com/kupiakos/pybcd/blob/195a395b/bcddevice.py)
+反推出 device element 布局：
+
+```
+device element = [16B 可选 device GUID][16B packet header][payload]
+packet header  = (ptype, flag<2, payload_end_off, 0)       # 4 × uint32 LE
+ptype: 0=file  5=boot  6=partition  8=vhd
+partition payload = partid(16) + u3(4,恒0) + tabletype(4)[0=GPT/1=MBR] + diskid(16) + u4(16,恒0)
+```
+
+并且 `_deviceentry_from()` 里只有 `if any(b[:0x10])` 才解析 device GUID
+→ **device GUID 全 0 表示不使用**，这省掉了猜 GUID 常量的风险。
+
+用我们自己 dump 出来的 ramdisk element 校验过这套结构：
+`ptype=0(file)` + `u9[0]=3` + header 各字段与 pybcd 的断言逐条吻合。
+
+### 10.2 本盘的 GPT 身份（`sgdisk` 实测）
+
+```
+Disk identifier (GUID) : C914B326-63CF-4954-A4D0-10996FD8B25B
+p1 ESP   unique GUID   : D5CAFDB7-14B5-48C6-B529-02595C1BD4D0
+p3 NTFS  unique GUID   : B1980FDB-67E3-4D8E-A8F2-B882225BF33F   ← Windows 分区
+```
+
+### 10.3 改造内容（`hivexsh -w` 写入，全部回读验证）
+
+对 `{7619dcc9-fafe-11d9-b411-000476eba25f}`（原 Windows Setup 项）：
+
+| element | 改前 | 改后 |
+|---|---|---|
+| `11000001` device | ramdisk → `{c8dc1976-…}` Device 对象 + `\sources\boot.wim` | **partition 型 88 字节**：device GUID 全 0、`ptype=6`、partid=`B1980FDB…`、tabletype=0(GPT)、diskid=`C914B326…` |
+| `21000001` osdevice | 同上 | 同上 |
+| `12000002` path | `\windows\system32\boot\winload.efi` | `\Windows\system32\winload.efi` |
+| `12000004` description | `Windows Setup` | `Windows 11` |
+| `26000010` ramdisk flag | `hex(3):01` | **已删除** |
+
+回读结果：
+
+```
+Elements\11000001  "Element"=hex(3):00×16, 06,00,00,00, 00,00,00,00, 48,00,00,00, 00,00,00,00,
+                              db,0f,98,b1,e3,67,8e,4d,a8,f2,b8,82,22,5b,f3,3f,   ← partid(LE)
+                              00,00,00,00, 00,00,00,00,                              ← u3 + GPT
+                              26,b3,14,c9,cf,63,54,49,a4,d0,10,99,6f,d8,b2,5b,      ← diskid(LE)
+                              00 × 16
+Elements\12000002  "Element"="\\Windows\\system32\\winload.efi"
+Elements\12000004  "Element"="Windows 11"
+Elements 列表        26000010 已消失
+```
+
+**踩到的坑**：`hivexsh` 的 `setval` 第一行是**值的名字**，写 `@` 会变成「默认（无名）值」
+——BCD 要求值名必须叫 `Element`。第一遍写成 `@`，回读看到 `"@"=…` 才发现，已修正。
+
+### 10.4 这一步的意义
+
+到此为止，我们做成了 `bcdboot` 在本平台上做的那件事：
+**一个不依赖 ramdisk、直接 `winload.efi` 从 NTFS 分区启动的引导项。**
+
+如果启动成功，KVM 路线就跳过了「install.wim 需要先装一遍」这一步，
+直接进入装好的 Windows —— 也才第一次有机会摸到 venus / DXVK。
+
+复现脚本：`gpu/scripts/bcd-fix.py`（构造 + 写入 + 回读）
