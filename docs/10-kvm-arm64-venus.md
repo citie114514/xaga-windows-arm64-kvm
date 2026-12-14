@@ -368,3 +368,72 @@ MESA-VIRTIO: debug: invalid cmsghdr
 ### 方案 D · 维持现状（2D 桌面）—— 状态：**当前可用，保底**
 
 `virtio` + pflash，Windows 11 桌面已实测可用（任务栏 `19:46:31`），viogpudo 加载、D3D DDI 12 但 VRAM 0 MB（软件渲染）。任何方案失败都可回退到这里。
+---
+
+## 9. 2026-12-14 实测：A 方案首次落地，卡在「观测」而不是「渲染」
+
+本节记录方案 A 第一次真正跑起来的实测结果。全部为本机实测，命令与输出可复现。
+
+### 9.1 先修正一个前提：venus 与 vrend 在现有二进制里是互斥的
+
+```
+/data/local/tmp/venus/virgl_render_server      vrend=0   venus=3   (vn_dispatch_command 存在)
+/data/local/tmp/venus/libvirglrenderer.so      vrend=38  venus=0
+```
+
+前者是 **venus-only** 构建（供 `RENDER_SERVER_EXEC_PATH` 用），后者是 **vrend** 构建（供 QEMU 内嵌 virgl 用）。
+所以「同时开 venus 和 vrend」在当前部署下**做不到** —— 这不是环境变量能调的事，是要重编一个双后端渲染器。
+
+### 9.2 硬约束：`virtio-gpu-gl-pci` 只接受 `-display egl-headless,gl=on`
+
+```
+-display none  + virtio-gpu-gl-pci → The display backend does not have OpenGL support enabled
+-vnc 127.0.0.1:9 + virtio-gpu-gl-pci → 同上
+-display egl-headless,gl=on + virtio-gpu-gl-pci → 正常
+```
+
+**推论：任何需要 GL 的路线（venus 或 vrend），都无法同时使用 VNC / `-display none`。**
+
+### 9.3 venus-only 模式：SET_SCANOUT 全失败
+
+用 `boot-venus-panvk.sh` 的配置（`QEMU_VENUS_NO_VREND=1` + `venus=on` + `egl-headless`）启动 Windows guest：
+
+```
+EGL is not supported on this platform          ← 没有出现（0002 补丁生效）
+proxy: proxy server with pid 12573             ← render server 正常 fork
+
+SET_SCANOUT (0x103) → ctrl 0x103, error 0x1203   × 4（全部失败）
+截图 → 921,615 B (640×480) · nonblack 0.83% · Display output is not active.
+serial → 1025 B，只到 BdsDxe
+```
+
+根因见 `FINDING-egl-headless.md` 第 56 行：`venus=on` 要求 GL 显示后端持有上下文；关掉 vrend 就没有 GL，scanout 建不起来。
+
+### 9.4 vrend 模式：scanout 成功，但**无法观测**
+
+去掉 `venus=on` / `QEMU_VENUS_NO_VREND`，改用内嵌 virgl（`libvirglrenderer.so`）：
+
+```
+SET_SCANOUT (0x103) → 不再报 error（对比 9.3 的 4 次失败）
+RESOURCE_FLUSH 持续增长：822 → 887 → 975（约 4 次/秒，像桌面在刷新）
+info registers → Q18=fffff80200026920 Q19=fffff801fa69aca0（内核态地址，Windows 内核在跑）
+I/O → 6 秒内 +448 KB 读 / +96 KB 写（轻量活跃）
+```
+
+**但 `screendump` 在 egl-headless 下拿不到 GL 纹理**，截图文件根本不生成。
+于是无法确认 Windows 到底进没进桌面，`SUBMIT_3D (0x207) = 0` 这个数据也就**不能**作为「viogpudo 不支持 virgl 3D」的证据。
+
+### 9.5 过程中修掉的两个自身缺陷
+
+| 缺陷 | 现象 | 修法 |
+|---|---|---|
+| 缺输入设备 | `sendkey` 敲了没反应，`RESOURCE_CREATE_2D` 恒为 3 | 补 `-device qemu-xhci` + `usb-tablet` + `usb-kbd` |
+| `romfile=` 误加 | `-device usb-tablet,romfile=: Property 'usb-tablet.romfile' not found` | USB 设备无 `romfile` 属性，去掉 |
+
+### 9.6 结论
+
+- **渲染侧已有进展**：vrend 能让 scanout 成功，GL 后端确实生效（0002 补丁有效）
+- **真正的阻塞在观测侧**：`egl-headless` 下没有可用的帧回读路径，无法判断 guest 状态，也就无法完成 A 方案「guest 内 dxdiag」这条验收判据
+- **下一步要么**给 QEMU 的 screendump 补 GL 回读（改 0002 附近），**要么**放弃画面观测、改用 guest 内自证（网络/RDP/串口日志），**要么**先做一个双后端（vrend+venus）渲染器把 9.1 的互斥解开
+
+已回滚到 `virtio + pflash`，桌面可用（nonblack 0.9942）。
