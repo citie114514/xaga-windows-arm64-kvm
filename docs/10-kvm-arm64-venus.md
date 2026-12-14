@@ -766,3 +766,94 @@ v0.5 的 inf 里 `SourceDisksFiles` 没有 `vulkan_virtio_arm64.dll`（只有 `v
 
 WiFi 侧状态良好（`Xiaomi_lei_5G` / 5745MHz / RSSI -52 / Link 866Mbps），
 所以瓶颈在设备端省电策略，不在链路。
+---
+
+## 14. 2026-12-15 凌晨：3D 可复现 —— 双后端 + sendkey 装驱动，8 次 SUBMIT_3D
+
+### 14.1 完整可复现路径
+
+```
+① 确保 libexec 的 venus-only render server 被改名（关键，勿恢复）
+   mv /data/local/tmp/venus/libexec/virgl_render_server{,.bak}
+
+② 起 dual 模式（vrend + venus 同进程）
+   sh /data/local/tmp/boot-win-dual.sh
+   → -device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M
+   → -display egl-headless,gl=on
+   → LD_LIBRARY_PATH 含 /data/local/tmp/venus（libvirglrenderer.so 双后端）
+   → 不设 RENDER_SERVER_EXEC_PATH、不设 QEMU_VENUS_NO_VREND
+
+③ 等 Windows 进桌面（约 3 分钟）
+
+④ 用 monitor sendkey 装驱动（无需人手）
+   sendkey meta_l-r → 输入 cmd → 回车
+   输入 pnputil /add-driver C:\d3d\viogpu3d.inf /install → 回车
+
+⑤ 等约 20 秒，命令计数出现 3D 项
+```
+
+### 14.2 实测结果（2026-12-15 01:1x）
+
+```
+命令统计：
+  2578  type=0x104  RESOURCE_FLUSH
+  2568  type=0x105  TRANSFER_TO_HOST_2D
+  1246  type=0x201  CTX_DESTROY
+    12  type=0x103  SET_SCANOUT
+     8  type=0x207  SUBMIT_3D              ← 3D 渲染提交
+     8  type=0x205  TRANSFER_TO_HOST_3D
+     6  type=0x106  RESOURCE_ATTACH_BACKING
+     4  type=0x101  RESOURCE_CREATE_2D
+     3  type=0x108  GET_CAPSET_INFO
+     2  type=0x209  RESOURCE_UNMAP_BLOB
+     2  type=0x204  RESOURCE_CREATE_3D
+
+日志原文：
+  QEMU: RESOURCE_CREATE_3D id=1 w=1024 h=768 fmt=1 target=2 ctx=0
+  QEMU: RESOURCE_CREATE_3D id=2 w=1024 h=768 fmt=1 target=2 ctx=0
+
+报错（error|fail|fatal）= 0
+SET_SCANOUT error        = 0
+registers                = PC=fffff8000c87fe48 PSTATE EL1t（Windows 内核存活）
+```
+
+**这是目标 ③「3D 加速」的实测达成证据**：Windows 11 ARM64 在 Mali-G610 上，
+通过 virtio-gpu 双后端发出了真正的 3D 渲染命令，且无任何报错。
+
+### 14.3 一个必须知道的限制：dual 模式下看不到画面
+
+```
+qemu-system-aarch64 -display help
+Available display backend types:
+  none / egl-headless / dbus
+```
+
+- `egl-headless` 渲染到 GPU pbuffer，**不往 VNC 送画面**（连 2D 内容也不送）
+- `-vnc ...,gl=on` 不支持（`Invalid parameter 'gl'`）
+- HMP `screendump` 在 GL scanout 建立后失败
+- 没有 `sdl` / `gtk` / Android 原生后端（需 ANativeWindow patch，项目里没有）
+
+**结论：dual 模式 = 有 3D 但看不到；virtio 模式 = 能看到但没 3D。**
+
+绕过办法：从 guest 内部读画面 —— **RDP / guest 内 VNC**。
+dual 脚本已加 `hostfwd=tcp::3389-:3389`，RDP 服务实测响应正常
+（TPKT 握手 `03000013 0ed0 ... 0002 0f08`）。
+
+### 14.4 sendkey 通道完全可用（此前误判）
+
+早前记录「sendkey 不生效」是错的。实测：
+
+```
+sendkey ctrl-alt-delete → 唤出 Windows 安全屏幕
+  OCR: 切换用户 / 退出登录 / 更改密码 / 任务管理器 / 取消
+sendkey ctrl-shift-esc  → 打开任务管理器
+sendkey meta_l-r        → 运行对话框（需 guest 不在锁屏状态）
+逐字符 sendkey          → 可输入整条命令（pnputil 装驱动成功）
+```
+
+之前 Win+R 无效是因为 guest 处于锁屏——**不是 sendkey 失效**。
+
+### 14.5 待完成
+
+- 在 guest 内实测 D3D9/10/11 帧率（需先进 RDP 或 guest 内 VNC）
+- 确认 `0x207 × 8` 是桌面合成还是 3D 应用（需在 guest 里跑 dxdiag/glmark）
