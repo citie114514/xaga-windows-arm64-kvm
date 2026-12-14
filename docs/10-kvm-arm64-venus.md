@@ -1065,3 +1065,46 @@ CTX_DESTROY : SUBMIT_3D ≈ 1370 : 25
 
 内网环境没有公网中继服务器，RustDesk 的 ID 连接依赖 `rs-*.rustdesk.com` 中继；
 但**RDP 连接时 RustDesk 反而可用** —— 印证了 17.1 的结论：有画面输出才能抓。
+---
+
+## 18. 2026-12-15 穷举验证：sendkey 在 RDP 断开后无效
+
+### 18.1 对照实验
+
+| RDP 状态 | sendkey 动作 | 结果 |
+|---|---|---|
+| **连接中** | `sendkey ctrl-alt-delete` | ✅ 唤出 Windows 安全屏幕（OCR 读到「切换用户/退出登录/任务管理器」） |
+| **连接中** | `sendkey ctrl-shift-esc` | ✅ 打开任务管理器 |
+| **连接中** | 逐字符输入 `pnputil /add-driver …` | ✅ 成功安装 viogpu3d |
+| **断开** | `sendkey spc` + 输入密码 + 回车 | ❌ 无反应 |
+| **断开** | `sendkey ctrl-alt-delete` → 密码 → 回车 | ❌ 无反应 |
+| **断开** | `sendkey meta_l` | ❌ `0x207` 无变化 |
+| **断开** | 开 cmd → `start ms-settings:` | ❌ `0x207` 无变化（RDP 连接时同样命令会 +12） |
+
+### 18.2 根因
+
+Windows 在**无物理显示器**的情境下，把用户输入路由到 **Winlogon 安全桌面**。
+QEMU 的 USB HID 事件到达 guest 后由 Windows 分派，进不到用户桌面。
+**这不是 QEMU 层能绕过的** —— 已验证 RDP 服务本身完全正常
+（握手 `030000130ed00000123400020f080002000000`，len 19）。
+
+### 18.3 绕过办法只有让 console 自己解锁
+
+```
+HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
+  AutoAdminLogon  = "1"
+  DefaultUserName = "xaga"
+  DefaultPassword = "123456"
+```
+
+写入后重启，console 自动登录 → sendkey 恢复有效 → 可在 console 启动 3D 应用 → 真实帧率可测。
+
+### 18.4 已排除的其他路线
+
+| 路线 | 为什么不行 |
+|---|---|
+| RustDesk（ARM64 原生） | 内网无公网中继（`rs-*.rustdesk.com` 不可达）；且无画面输出时也抓不到 |
+| UU 远程 | 同上，需要外网账号/中继 |
+| `-vnc ...,gl=on` | 此 QEMU 版本不支持（`Invalid parameter 'gl'`） |
+| QMP `input-send-event` | 底层与 sendkey 同路径，不改变会话路由 |
+| 拉回 qcow2 离线改 | win_bash 单次调用 300 秒硬上限；27 GB 需分块 65×400MiB，约 50 分钟（分块方案已验证二进制完好：md5 双方一致） |
