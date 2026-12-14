@@ -680,3 +680,62 @@ QEMUCMD: type=0x207 ctx=6      ← SUBMIT_3D 在 3D 上下文上提交，多次
 - 键盘输入在本 QEMU 构建下 `sendkey` 不生效（USB 键盘已挂但命令进不去），所以还没能在 guest 内跑 dxdiag / D3D 基准测真实帧率
 - 下一步：改用 `-device virtio-keyboard` / `virtio-tablet`，或在 guest 内放一个自动跑分的脚本
 - `hostmem=256M` 是否够、`blob=on` 是否必要，都还没做单变量对照
+---
+
+## 13. 2026-12-14 凌晨：viogpu3d 稳定性问题 —— 成功一次，随后连续黑屏
+
+### 13.1 §12 的成功没能稳定复现
+
+§12 记录了一次「1920×1080 显示正常 + SUBMIT_3D × 8 + 零报错」。
+用同一套配置（`boot-win-dual.sh`）再启动两次，结果都是**黑屏**：
+
+```
+截图尺寸            = 1024x768          ← egl-headless 默认，说明 guest 没设置 scanout
+nonblack            = 0.0042
+Display output is not active.
+
+SET_SCANOUT error   = 0                ← scanout 本身没报错
+0x207 SUBMIT_3D     = 12 / 13          ← 3D 命令仍在提交
+0x205 TRANSFER_3D   = 12
+0x201 CTX_DESTROY   = 902              ← 异常：上下文反复创建销毁
+```
+
+`info registers` 确认 Windows 内核在跑（PC=`fffff800ef47fe48`，EL1t）。
+
+**所以：3D 命令链路是通的，但 viogpu3d 的显示输出不稳定 —— 上下文循环销毁导致桌面没真正渲染出来。**
+
+### 13.2 判断
+
+viogpu3d 是社区 draft 驱动（virtio-win PR #1753，WDDM 2.0 on Venus），
+`DriverVer = 11/17/2026,100.6.101.58000`。它有签名（WHQL Valid），但功能稳定性没有保证。
+
+§12 那次成功可能是**时序偶然**（例如 Windows 首次加载驱动时的初始化路径与后续不同），
+目前**无法稳定复现**。
+
+### 13.3 顺带查清的：QMP 可用，但 adb forward 不可靠
+
+```
+设备内直连：busybox nc 127.0.0.1 4445
+  → {"QMP": {"version": {"qemu": {"major": 11, "minor": 1, "micro": 2 ...
+PC 经 adb forward tcp:4445：
+  → 无 greeting（重建 forward 也无效）
+```
+
+所以要在 guest 内做自动化（发键、截图）只能走**设备端脚本 + nc**，不能依赖 adb forward。
+`-qmp tcp:127.0.0.1:4445,server,nowait` 参数本身是对的。
+
+### 13.4 结论与下一步
+
+| 项 | 状态 |
+|---|---|
+| vrend + venus 双后端（同进程） | ✅ 可用（SET_SCANOUT 成功） |
+| viogpu3d 驱动加载 | ✅ 已装、已签名 |
+| SUBMIT_3D 提交 | ✅ 稳定出现（8 / 12 / 13） |
+| 桌面稳定显示 | ❌ 一次成功、随后连续黑屏 |
+| 帧率测量 | ❌ 未做（输入通道未打通） |
+
+**下一步优先级**：
+1. 若只为「能用」：回退到 viogpudo（display-only）+ vrend，2D 桌面稳定可用（§10 已验）
+2. 若要 3D：需要解决 viogpu3d 的上下文销毁循环 —— 可查 Windows 事件日志里的 `Display` 相关错误，
+   或试更早/更晚的 viogpu3d 版本，或调 `-device virtio-gpu-gl-pci` 的 `hostmem` 大小
+3. 输入通道：设备端 nc + QMP，或换 `virtio-keyboard`
