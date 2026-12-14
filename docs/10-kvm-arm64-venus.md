@@ -595,3 +595,88 @@ vrend 有 GL 能 scanout，但 viogpu3d 在 vrend capset 下不发 3D。
 ### 11.5 已回滚
 
 传回未装 viogpu3d 的 qcow2，恢复 `virtio + pflash` 桌面。
+---
+
+## 12. 2026-12-14 深夜突破：双后端（vrend + venus）跑通了 Windows 3D
+
+### 12.1 推翻上一轮的判断：`libvirglrenderer.so` 本来就是双后端
+
+上一轮 grep 命令写法有误（`grep -a -c "vn_dispatch\|venus"` 被转义吃掉），误判成 vrend-only。重新用单模式确认：
+
+```
+/data/local/tmp/venus/libvirglrenderer.so   vrend=38  venus=5  vn_dispatch=2
+/data/local/tmp/venus/virgl_render_server   vrend=0   venus=3
+/data/local/tmp/venus/libexec/virgl_render_server  vrend=0  venus=3
+```
+
+`libvirglrenderer.so` 里能读到这些字符串，证明 venus 代码确实在里面：
+
+```
+failed to initialize venus renderer
+ring_submit_cmd: vn_dispatch_command failed
+VK_MESA_venus_protocol
+/data/local/tmp/venus/libexec/virgl_render_server    ← 默认 fork 的 render server 路径
+```
+
+**所以问题是：QEMU 在 `venus=on` 时会 fork 那个 venus-only 的独立进程，导致 vrend 缺席。**
+
+### 12.2 解法：让 QEMU 回退到同进程模式
+
+把独立 render server 改名，使它 fork 失败：
+
+```sh
+mv /data/local/tmp/venus/libexec/virgl_render_server \
+   /data/local/tmp/venus/libexec/virgl_render_server.bak
+```
+
+启动参数（`boot-win-dual.sh`）：
+
+```sh
+export LD_LIBRARY_PATH=$Q:$D/venus      # 能找到 libvirglrenderer.so + libepoxy.so
+unset RENDER_SERVER_EXEC_PATH           # 不指定独立进程
+unset QEMU_VENUS_NO_VREND               # 不禁止 vrend
+
+-device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M
+-display egl-headless,gl=on
+```
+
+### 12.3 结果：显示正常 + 真正的 3D 命令
+
+装 viogpu3d 之后：
+
+```
+SET_SCANOUT error          = 0          ← 显示建立成功（venus-only 时是 error 0x1203 × 17）
+截图尺寸                    = 1920x1080  ← 之前 egl-headless 只有 1280x800
+nonblack                   = 0.9942
+
+0x204 RESOURCE_CREATE_3D   = 2
+0x207 SUBMIT_3D            = 8          ← Windows guest 第一次出现
+0x205 TRANSFER_TO_HOST_3D  = 8
+0x103 SET_SCANOUT          = 12
+0x104 RESOURCE_FLUSH       = 1272
+0x105 TRANSFER_TO_HOST_2D  = 1262
+0x201 CTX_DESTROY          = 1182
+```
+
+关键日志（**无任何 vrend/venus 报错**）：
+
+```
+QEMU: RESOURCE_CREATE_3D id=1 w=1024 h=768 fmt=1 target=2 ctx=0
+QEMU: RESOURCE_CREATE_3D id=2 w=1024 h=768 fmt=1 target=2 ctx=0
+QEMUCMD: type=0x207 ctx=6      ← SUBMIT_3D 在 3D 上下文上提交，多次
+```
+
+### 12.4 与前几轮的对照
+
+| 配置 | SET_SCANOUT | 0x204 | 0x207 | 显示 |
+|---|---|---|---|---|
+| viogpudo + vrend（无 venus） | 成功 | 0 | 0 | 正常 |
+| viogpudo + venus-only | error × 17 | 0 | 0 | 黑屏 |
+| viogpu3d + venus-only | error × 17 | 2 | 0 | 黑屏 |
+| **viogpu3d + 双后端（同进程）** | **成功** | **2** | **8** | **1920x1080 正常** |
+
+### 12.5 待验证
+
+- 键盘输入在本 QEMU 构建下 `sendkey` 不生效（USB 键盘已挂但命令进不去），所以还没能在 guest 内跑 dxdiag / D3D 基准测真实帧率
+- 下一步：改用 `-device virtio-keyboard` / `virtio-tablet`，或在 guest 内放一个自动跑分的脚本
+- `hostmem=256M` 是否够、`blob=on` 是否必要，都还没做单变量对照
