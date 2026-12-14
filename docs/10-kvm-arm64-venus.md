@@ -739,3 +739,30 @@ PC 经 adb forward tcp:4445：
 2. 若要 3D：需要解决 viogpu3d 的上下文销毁循环 —— 可查 Windows 事件日志里的 `Display` 相关错误，
    或试更早/更晚的 viogpu3d 版本，或调 `-device virtio-gpu-gl-pci` 的 `hostmem` 大小
 3. 输入通道：设备端 nc + QMP，或换 `virtio-keyboard`
+### 13.5 备选驱动版本已备好（未测试）
+
+`viogpu-wddm` 里有两个 viogpu3d 版本，都带 ARM64 签名包：
+
+| 版本 | zip | viogpu3d.sys | 文件数 | ARM64 Vulkan ICD |
+|---|---|---|---|---|
+| v0.5 | 2,133,662 B | 228,512 B | 11 | ❌ 缺 `vulkan_virtio_arm64.dll` |
+| v0.6 | 2,784,710 B | 230,040 B | 13 | ✅ 含 `vulkan_virtio_arm64.dll` + `vulkan_virtio_ec.dll` |
+
+v0.5 的 inf 里 `SourceDisksFiles` 没有 `vulkan_virtio_arm64.dll`（只有 `vulkan_virtio.dll`），
+所以它的 ARM64 Vulkan 通道不完整；但 D3D UMD（`neptune_umd_arm64.dll`）在，
+理论上仍可能发 `SUBMIT_3D`，可作为「稳定性优先」的备选。
+
+已解压到 `C:\xaga-win\drv3d_v05\`（11 个文件，未测试）。
+
+### 13.6 传输速度实测
+
+同一 HTTP 直传（设备端 `busybox wget` ← PC `python http.server:8899`），速度波动很大：
+
+```
+前段  9.6 MB/s   ← 电池 19% 省电降频
+后段 63.0 MB/s   ← 恢复
+总计 24,685,510,656 B 传输完成，耗时约 25 分钟
+```
+
+WiFi 侧状态良好（`Xiaomi_lei_5G` / 5745MHz / RSSI -52 / Link 866Mbps），
+所以瓶颈在设备端省电策略，不在链路。
