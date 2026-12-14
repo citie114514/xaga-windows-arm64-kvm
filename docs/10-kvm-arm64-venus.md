@@ -437,3 +437,87 @@ I/O → 6 秒内 +448 KB 读 / +96 KB 写（轻量活跃）
 - **下一步要么**给 QEMU 的 screendump 补 GL 回读（改 0002 附近），**要么**放弃画面观测、改用 guest 内自证（网络/RDP/串口日志），**要么**先做一个双后端（vrend+venus）渲染器把 9.1 的互斥解开
 
 已回滚到 `virtio + pflash`，桌面可用（nonblack 0.9942）。
+---
+
+## 10. 2026-12-14 实测：Windows 侧缺的是 viogpu3d（Venus 客户端）
+
+### 10.1 关键对比：Linux 发 SUBMIT_3D，Windows 不发
+
+`FINDING-no-virtio-gpu-driver.md` 第 77 行记录过 Linux guest 有 `0x207 (SUBMIT_3D) × 6`。
+本轮用 vrend 模式跑 Windows guest（QEMU 11.1.2 + `-device virtio-gpu-gl-pci` + `-display egl-headless,gl=on`）：
+
+```
+命令统计（210s 后）：
+  627  0x105 TRANSFER_TO_HOST_2D
+  627  0x104 RESOURCE_FLUSH
+    4  0x103 SET_SCANOUT          ← 不再报 error（venus-only 时是 error 0x1203 × 4）
+    4  0x101 RESOURCE_CREATE_2D
+  SUBMIT_3D (0x207) = 0
+```
+
+**结论**：vrend 的 GL 后端确实生效（scanout 成功），但 Windows 侧的驱动**从不发 3D 命令**。
+
+### 10.2 原因：Windows 装的是 display-only 驱动
+
+当前 Windows 里的 `viogpudo.sys` 是 **display-only**（dxdiag 显示 VRAM 0 MB、D3D DDI 12 但走 WARP）。
+
+而 `viogpu-wddm` 项目里有完整的 **viogpu3d** 驱动包（`gpu` 之外的 `C:\xaga-win\viogpu-wddm\_inspect_v06\drivers\viogpu3d\`）：
+
+```
+viogpu3d.sys            230,040 B   内核驱动
+viogpu3d.inf              4,539 B   安装信息
+neptune_umd_arm64.dll  1,345,176 B  ARM64 UMD（Neptune = Venus 的 Windows 实现）
+vulkan_virtio_arm64.dll 1,727,128 B ARM64 Venus ICD
+viogpu3d.cat                          WHQL 签名（Status: Valid）
+```
+
+inf 关键行：
+
+```
+[Manufacturer] %RHEL%=RHEL,NTARM64.10.0...16299
+PCI\VEN_1AF4&DEV_1050                    ← virtio-gpu 设备 ID
+Class=Display
+; The D3D9 slot is "<>" ... Windows then serves Direct3D 9 through D3D9On12 on top of the D3D12 UMD.
+```
+
+**所以：Windows 侧要 3D，必须装 viogpu3d，而不是当前的 viogpudo。**
+
+### 10.3 安装时撞到的障碍：UAC 安全桌面
+
+在 guest 内直接装：
+
+```
+C:\Users\xaga>pnputil /add-driver C:\d3d\viogpu3d.inf /install
+无法添加驱动程序包: 拒绝访问。
+已添加驱动程序包数: 0
+```
+
+排查结论：
+- 签名没问题（`Get-AuthenticodeSignature` → `Status: Valid`，Microsoft WHQL）
+- 不是盘符问题（拷到 C:\d3d 后同样报错）
+- `net session` → `系统错误 5. 拒绝访问` → **当前 cmd 不是管理员**
+- `Ctrl+Shift+Enter` 提权无效：**UAC 安全桌面是独立会话，QEMU 的 sendkey 注入不到**
+
+### 10.4 离线注入方案（绕过 UAC）
+
+在 PC 上对 `win11arm.vhdx` 做离线修改（`qemu-nbd` + `ntfs-3g` + `reged -I`）：
+
+| 改动 | 位置 | 值 |
+|---|---|---|
+| 跳过 setup | SYSTEM\Setup | SetupType=0, SystemSetupInProgress=0, OOBEInProgress=0, CmdLine="" |
+| 关闭 UAC | SOFTWARE\...\Policies\System | EnableLUA=0, PromptOnSecureDesktop=0, ConsentPromptBehaviorAdmin=0 |
+| 驱动就位 | C:\d3d\ | 13 个文件（viogpu3d 全套） |
+| SYSTEM cmd 后门 | SOFTWARE\...\Image File Execution Options\sethc.exe | Debugger = C:\Windows\System32\cmd.exe |
+
+第 4 项说明：`sethc.exe` / `cmd.exe` 都是 34 字节的 **WOF 重解析点**（ntfs-3g 读不了，无法直接替换文件），
+所以改用 **IFEO 注册表劫持** —— 登录页按 5 次 Shift 即可开出 **SYSTEM 权限** cmd，绕开 UAC。
+
+### 10.5 本轮未完成
+
+- vhdx 正在传往设备（25 GB，`win11inj.vhdx`）
+- IFEO 是否真的能开出 SYSTEM cmd、viogpu3d 装上后是否有 3D —— **均未验证**
+
+### 10.6 顺带确认的两条硬事实
+
+- `virtio-gpu-gl-pci` 只接受 `-display egl-headless,gl=on`；`-display none` / `-vnc` 都报 `The display backend does not have OpenGL support enabled`
+- screendump 在 egl-headless 下：scanout 未建立时能出图（内容是 `Display output is not active`），**GL scanout 建立后拿不到画面**
