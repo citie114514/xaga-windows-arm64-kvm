@@ -914,3 +914,85 @@ RDP 连上后观察 100 秒，在 guest 内跑 dxdiag 并点「测试 Direct3D�
 
 备选方案：v0.5 驱动（`viogpu3d.sys` 228,512 B，比 v0.6 的 230,040 B 更早），
 已打包为 `C:\xaga-win\drv05.img`（16 MB FAT，11 个文件）待挂载测试。
+---
+
+## 16. 2026-12-15 突破：viogpu3d **v0.5** 让 3D 真正稳定工作
+
+### 16.1 决定性对比：v0.6 有 Code 43，v0.5 正常
+
+同样配置（dual 模式：vrend + venus 同进程），只换驱动版本：
+
+| 指标 | v0.6（230,040 B sys） | **v0.5（228,512 B sys）** |
+|---|---|---|
+| 设备管理器状态 | **Code 43 —— Windows 已将其停止** | **运转正常** |
+| `0x204` RESOURCE_CREATE_3D | 2 | **17** |
+| `0x205` TRANSFER_TO_HOST_3D | 8 | **15** |
+| `0x207` SUBMIT_3D | 8（初始化后停住） | **15**（持续增长） |
+| `0x209` UNMAP_BLOB | 2 | **15** |
+| 宿主侧报错 | 0 | 0 |
+
+`0x207` 在 150 秒观察窗口内从 9 → 11 → 13 → 15 稳步增长，
+配合 `0x201 CTX_DESTROY=2004`、`0x103 SET_SCANOUT=21`，是**持续 3D 渲染**的特征。
+
+**结论：v0.6 的 viogpu3d.sys 在这套 virglrenderer/venus 下有缺陷（Code 43），回退到 v0.5 即可解决。**
+
+### 16.2 v0.5 / v0.6 的实际差异
+
+```
+DriverVer     v0.5 = 10/29/2026,100.6.101.58000
+              v0.6 = 11/17/2026,100.6.101.58000     ← 版本号后段相同，只日期不同
+
+viogpu3d.sys  v0.5 = 228,512 B
+              v0.6 = 230,040 B（多 1,528 B）
+
+文件数        v0.5 = 11（缺 vulkan_virtio_arm64.dll / vulkan_virtio_ec.dll）
+              v0.6 = 13（含 ARM64 + EC 双 Vulkan ICD）
+
+v0.6 独有字符串（v0.5 没有）：
+  pfnAddMode (A2B10G10R10) failed with Status = 0x%X, hVidPnSourceModeSet = %llu
+  pfnCreateNewModeInfo (A2B10G10R10) failed with Status = 0x%X
+```
+
+**v0.6 新增的 A2B10G10R10（10 位色深）显示模式设置逻辑，很可能就是 Code 43 的来源** ——
+它在 QEMU/virtio-gpu 的 scanout 上尝试设置 10bit 模式失败，驱动因此被 Windows 判为故障。
+
+### 16.3 安装要点（必须按顺序）
+
+因为两版 DriverVer 后段相同、v0.6 日期更新，**直接装 v0.5 会被 Windows 忽略**：
+
+```cmd
+:: 1. 复制 v0.5（经 RDP 驱动器重定向 \\tsclient\\C）
+xcopy \\tsclient\\C\\xaga-win\\drv3d_v05 C:\\d3d_v05\\ /E /I /Y
+
+:: 2. 查发布名
+pnputil /enum-drivers
+::    找 viogpu3d.inf 上方那行的 oemNN.inf
+
+:: 3. 卸载 v0.6
+pnputil /delete-driver oemNN.inf /uninstall /force
+
+:: 4. 装 v0.5
+pnputil /add-driver C:\\d3d_v05\\viogpu3d.inf /install
+
+:: 5. 重新加载设备（或重启）
+```
+
+### 16.4 一个必须区分的坑：RDP 会话用虚拟显卡
+
+```
+console 会话（本地）  → viogpu3d        → 3D 走 Mali（0x207 在涨）
+RDP 会话（远程）      → Remote Display Adapter → 3D 不走 Mali
+```
+
+**在 RDP 里跑 dxdiag 测 Direct3D，测的是虚拟显卡，不会触发任何 SUBMIT_3D。**
+所以「RDP 里 3D 计数不涨」不能作为 3D 失效的证据 —— 必须看 console 会话的计数。
+
+### 16.5 当前可达状态
+
+| 项 | 状态 |
+|---|---|
+| 2D 桌面（viogpudo + virtio） | ✅ 稳定，VNC 可见 |
+| 3D 驱动加载（viogpu3d v0.5） | ✅ 设备正常，无 Code 43 |
+| 3D 渲染命令 | ✅ `0x207 × 15`、`0x204 × 17`，持续增长 |
+| 画面观看 | RDP 可用（但虚拟显卡）；console 无画面（egl-headless 限制）|
+| 帧率实测 | ❌ 未做（需在 console 会话跑 3D 基准） |
