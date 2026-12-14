@@ -319,3 +319,52 @@ MESA-VIRTIO: debug: invalid cmsghdr
 
 **vtest 用 `SCM_RIGHTS` 传 fd，TCP 中继无法携带文件描述符。**
 跨 VM 边界只能走 virtio-gpu 的 blob 资源通道。记下来，省得下次再踩。
+
+---
+
+## 8. 待挖掘的 3D 路径（2026-12-14 评估）
+
+> 本节整理自 2026-12-14 的只读排查，方案原文即当轮结论，未新增未验证说法。
+> **注意**：§7 已更正「宿主 renderer 必须用 PanVK」这个推论是错的，因此下面方案 A 的前提③需按 §7 执行（改用 `/dev/dma_heap` 导入路径），PanVK 仅作可选对照。
+
+### 方案 A · Windows guest + venus + PanVK —— 状态：**进行中**
+
+**为什么值得先试**：它同时满足两个条件——Windows 的 3D 客户端是 viogpu3d(Venus)，而 venus 需要的宿主 dma_buf 能力按 §7 可由 `/dev/dma_heap` 提供。此前 venus 的协议缺陷结论来自 Ubuntu guest（Mesa 25.2.8），viogpu3d 是另一套实现，其协议行为从未被测过。
+
+**前提**：
+1. 用项目自编的 QEMU（打了 `gpu/patches/0002-qemu-android-egl.patch.py`，EGL 才可用）
+2. `-device virtio-gpu-gl-pci,venus=on,blob=on,hostmem=256M -display egl-headless,gl=on`
+3. `VK_ICD_FILENAMES` 指向**绝对路径** json（设备上 `/data/local/tmp/venus/panvk/panvk.json`，148 B 那份）
+4. Windows 里装 viogpu3d 驱动
+
+**步骤**：先用 vkprobe 确认 QEMU 启动环境里 `VK_ICD_FILENAMES` 生效（应报 `api=1.4.x`）；再启动 QEMU 看 logcat 是否有 venus 初始化日志；然后 guest 内 dxdiag 看是否出现 3D 适配器。
+
+**风险**：viogpu3d 是 ARM64 实验性驱动，可能同样有资源创建协议问题；hostmem/blob 组合在 KVM 下另有 `FINDING-2026-12-12-kvm-blob-efault.md` 记录的 EFAULT 问题需一并考虑。另按 §7，当前 venus 已知卡点是 `vkMapMemory` 未通（`vkr: mem is not exportable` -> `RESOURCE_MAP_BLOB` 0x1200），且映射失败后 guest 内核崩。
+
+**回滚**：不改动现有 qcow2 与 `run-kvm.sh`，用独立的启动脚本 + 独立 VARS 副本；失败即回退到 `virtio` 参数启动。
+
+**验收判据**：guest 内 dxdiag 显示页出现非 WARP 的 3D 适配器，或 vulkaninfo 在 Windows 内报 `Virtio-GPU Venus`；宿主侧 logcat 出现 `vkr: blob res=... exportable=1`。
+
+### 方案 B · gfxstream + PanVK（绕过 memory type）—— 状态：**待挖掘 · 成功率极低**
+
+**前提**：沿用当前 DroidVM QEMU 10.0.2 + `virtio-gpu-rutabaga-pci,gfxstream-vulkan=on`，额外设 `VK_ICD_FILENAMES=/data/local/tmp/venus/panvk/panvk.json`（绝对路径）。
+
+**步骤**：只加这一个环境变量，其余参数与上次完全相同（一处一变量），观察 `kvm.log` 里 `Selecting Vulkan device` 那一行是否变成 PanVK 的 apiVersion，以及 `Failed to find memory type for ColorBuffers` 是否消失。
+
+**风险**：即使宿主侧初始化通过，Windows guest 的 viogpu3d 也不说 gfxstream 协议，**很可能白忙一场**；PanVK 在 QEMU 进程里能否正常分配设备内存未验证。
+
+**回滚**：去掉该环境变量即恢复原状，无持久改动。
+
+**验收判据**：日志中 `FATAL in initFeatures` 消失且 QEMU 进程存活 → 说明 memory type 假设成立；若随后 guest 侧仍无 3D，则证明上述推断正确。
+
+**标注「成功率极低」的依据（当轮原文）**：
+
+> 「即使 gfxstream 在宿主侧初始化成功，Windows guest 也没有对应驱动 —— `viogpu3d` 是 Venus 客户端，不会说 gfxstream 协议。所以「gfxstream + PanVK」很可能只是让宿主侧不报错，guest 侧仍拿不到 3D。**这一点我未验证，标为推断。**」
+
+### 方案 C · vrend + Mali GLES —— 状态：**已跑通（本节不收录为待挖掘）**
+
+见 `gpu/FINDING-virgl-vrend-works.md`：guest 实测 `GL_RENDERER : virgl (Mali-G610 MC6)`、glmark2 412 分、neverball 渲染正常。该结论来自 Ubuntu guest，Windows guest 是否支持 vrend 协议未验证。
+
+### 方案 D · 维持现状（2D 桌面）—— 状态：**当前可用，保底**
+
+`virtio` + pflash，Windows 11 桌面已实测可用（任务栏 `19:46:31`），viogpudo 加载、D3D DDI 12 但 VRAM 0 MB（软件渲染）。任何方案失败都可回退到这里。
