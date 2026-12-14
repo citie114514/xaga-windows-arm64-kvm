@@ -521,3 +521,77 @@ C:\Users\xaga>pnputil /add-driver C:\d3d\viogpu3d.inf /install
 
 - `virtio-gpu-gl-pci` 只接受 `-display egl-headless,gl=on`；`-display none` / `-vnc` 都报 `The display backend does not have OpenGL support enabled`
 - screendump 在 egl-headless 下：scanout 未建立时能出图（内容是 `Display output is not active`），**GL scanout 建立后拿不到画面**
+---
+
+## 11. 2026-12-14 深夜实测：viogpu3d 装上了，但两种后端都黑屏
+
+### 11.1 离线注入成功，UAC 关闭生效
+
+上一轮 boot loop 的根因是 **SAM 只有 8,192 字节（无任何账户）**，chntpw 也不支持创建用户。
+改用设备上的 `win11final.qcow2`（有 `xaga` 账户）做基础，拉回 PC 后离线修改：
+
+| 改动 | 验证结果 |
+|---|---|
+| 关 UAC（EnableLUA=0 等） | `net session` → 「Microsoft 列表是空的」（之前是「系统错误 5. 拒绝访问」） |
+| IFEO 劫持 sethc.exe/utilman.exe → cmd.exe | `Debugger = C:\Windows\System32\cmd.exe` 写入成功 |
+| 驱动放 C:\d3d\ | 13 个文件 |
+
+**踩到的坑**：qcow2 拉回后 NTFS 是脏的（之前用 monitor `quit` 强制退出），ntfs-3g 回退只读挂载，所有写操作静默失败。
+用 `ntfsfix /dev/nbd0p3` 清脏标志后才恢复可写。
+
+### 11.2 pnputil 安装成功
+
+```
+管理员: C:\Windows\system32\cmd.exe          ← UAC 关闭后 cmd 直接是管理员
+C:\Users\xaga>pnputil /add-driver C:\d3d\viogpu3d.inf /install
+```
+（此前同一命令报「拒绝访问」。）
+
+### 11.3 装完立刻黑屏；但 venus 模式下出现了 3D 命令
+
+装完驱动后 `Display output is not active`。分别用两种后端测试：
+
+**venus 模式**（`boot-win-venus.sh`，`venus=on` + `QEMU_VENUS_NO_VREND=1` + venus-only render server）：
+
+```
+ 926  type=0x201  CTX_DESTROY
+  17  type=0x103  SET_SCANOUT   → ctrl 0x103, error 0x1203
+  14  type=0x104  RESOURCE_FLUSH
+   2  type=0x204  RESOURCE_CREATE_3D      ← 新出现！
+   2  type=0x209  RESOURCE_UNMAP_BLOB
+   1  type=0x108  GET_CAPSET_INFO
+   0  type=0x109  GET_CAPSET
+   0  type=0x10b  RESOURCE_CREATE_BLOB
+   0  type=0x207  SUBMIT_3D
+
+QEMU: RESOURCE_CREATE_3D id=2 w=1024 h=768 fmt=1 target=2 ctx=0
+```
+
+**vrend 模式**（`boot-win-vrend.sh`，`virtio-gpu-gl-pci` + `egl-headless`）：
+
+```
+   0  type=0x204  RESOURCE_CREATE_3D
+   0  type=0x207  SUBMIT_3D
+   0  ctrl 0x103, error        ← SET_SCANOUT 成功
+ 313  type=0x104 / 312 0x105   ← 全是 2D
+```
+
+**对比之前（只装 viogpudo）**：两种模式都只有 0x100~0x10a，从未出现 0x2xx。
+**所以 viogpu3d 确实在工作**，但它只在 venus capset 下才发 3D 命令。
+
+### 11.4 两种后端都黑屏
+
+| 模式 | SET_SCANOUT | 3D 命令 | 显示 |
+|---|---|---|---|
+| venus-only | error 0x1203 × 17 | 0x204 × 2 | 黑屏 |
+| vrend | 成功 | 0 | 黑屏（1280×800，`Display output is not active`） |
+
+`info registers` 确认 Windows 内核在跑（PC=`fffff80339a88618`，EL1t），不是崩溃。
+
+**结论**：viogpu3d 只认 venus capset（发 0x204），但 venus-only 构建没有 GL 后端 → SET_SCANOUT 失败；
+vrend 有 GL 能 scanout，但 viogpu3d 在 vrend capset 下不发 3D。
+**两条路都需要「vrend + venus 双后端」才能同时有显示和 3D。**
+
+### 11.5 已回滚
+
+传回未装 viogpu3d 的 qcow2，恢复 `virtio + pflash` 桌面。
