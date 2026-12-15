@@ -1330,3 +1330,26 @@ state bit，未做）。
 下一步候选：
 - 解 EDK2 varstore，改生效的 BootOrder（或加 `BootNext = 0x0004`）
 - 怀疑「BCD 不是 system store」不因 Boot0002；查 0xC0000098 的准确含义再定
+### 22.7 2026-12-15 15:2x：BootOrder 重排生效，但生效的 Boot0004 是 PXE（不是 WBM）
+
+- 把 VARS 里 4 条含 4 的 BootOrder 实例都改成 4 排第一 → **生效**：
+  串口出现 `>>Start PXE over IPv4.` → `PXE-E16: No valid offer received.`
+  → `BdsDxe: failed to load Boot0004 "UEFI PXEv4 (MAC:525400123456)" ... Not Found`
+  → 又回到 `Boot0002 UEFI QEMU NVMe Ctrl win 1`
+- **真相**：VARS 里有 3 个 Boot0004 实例。state 字节区分生效与否：
+  | 位置 | state | 描述 |
+  |---|---|---|
+  | 46056 / 47260 | **0x3d**（旧） | Windows Boot Manager（我们改了设备路径的那两条）|
+  | 51320 | **0x3f**（生效） | UEFI PXEv4 (MAC:525400123456) |
+  所以「生效的 Boot0004」是 PXE 那条，我们的 WBM 修改没被用到。
+- 试了把 state 翻过来（WBM 0x3d→0x3f，PXE 0x3f→0x3d）→ **固件打完 banner 就停**（read_bytes=0、屏黑）
+  → 变量存储被弄坏。已回滚到 new2（Boot0004 路径 + BootOrder 重排，可启动）。
+
+- 另外试过在 UEFI 阶段连按 **ESC / F2**（20–30 秒 spam）→ **没有 Boot Manager 菜单**，
+  仍旧直接进了 Boot0002。
+
+**下一步候选**：
+1. 给新盘新建一条「Windows Boot Manager」**Boot0008**（写一个新的变量槽，state=0x3f）
+   而不是改旧的 Boot0004 —— 需要正确构造 varstore 槽位
+2. 或者深挖 EDK2 varstore：state 抖动失败是因为变量头/校验，需要按源码逐字段对齐
+3. 或者 放弃 Boot0004 这条线，另想办法过 `Sysprep_Specialize_Bcd`（0xC0000098）
