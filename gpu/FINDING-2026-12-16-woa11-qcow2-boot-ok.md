@@ -202,3 +202,52 @@ DriverStore 里两套：`balloon / netkvm / pvpanic / viogpudo(07/22/2026,100.10
 vioinput / viomem / viorng / vioscsi / viostor / viogpu3d(两版)`。
 `System32\drivers` 已落位：`balloon.sys pvpanic.sys vioinput.sys viorng.sys vioscsi.sys viostor.sys`
 （**viogpudo.sys / viogpu3d.sys / netkvm.sys 不在 drivers/，等 PnP 阶段加载**）。
+## 9. 设备稳定性与截图通道（本轮新增）
+
+### 9.1 adb 会反复掉线
+
+QEMU 4 核满载时 `load average ~13`（8 核机器），adbd 被 OOM/调度挤掉：
+
+```
+$ adb -s 192.168.31.26:5555 shell
+error: closed
+adb.exe: device offline
+```
+
+表现：`adb devices` 显示 device，但紧接着 `shell` 立刻 closed；
+`adb forward tcp:4444` / `tcp:5903` 也在几分钟后失效（`ConnectionRefusedError: 10061`）。
+**用 `for` 循环重试 3–4 次能挤进去一次**，但单条命令必须短。
+
+### 9.2 绕过 adb forward 截图（本轮解法）
+
+`gpu/scripts/shots_dev.sh` 在**设备内部**直连 QEMU monitor 截图，完全不依赖 forward：
+
+```sh
+#!/system/bin/sh
+BB=/data/adb/ksu/bin/busybox
+N="${1:-shot}"; OUT=/data/local/tmp/vm/${N}.ppm
+rm -f "$OUT"
+(echo "screendump $OUT"; sleep 3) | $BB nc 127.0.0.1 4444 >/dev/null 2>&1
+[ -f "$OUT" ] && { echo "OK $OUT $(stat -c %s $OUT)"; chmod 666 "$OUT"; } || echo "FAIL"
+```
+
+用法 `su -c "sh /data/local/tmp/shots_dev.sh q1"` → 再 `adb pull` 那一个 ppm。
+
+## 10. 未解决：fix5 之后的一次启动卡在黑屏
+
+- `qemu-img check woa11.qcow2` → **No errors were found**（20,417,347,584 B）
+- serial 停在 389 B（固件 banner + `Boot0002 … starting`），之后无输出
+- `screendump` nonblack **0.0000**（全黑）
+- `read_bytes` 1.33 GB → 1.61 GB / 10 分钟，`utime +1087/5s`（CPU 满载但几乎不读盘）
+
+对比：**成功到锁屏的那次**，200 秒内 `read_bytes` 已到 6.7 GB。
+
+判断（未证实）：多次 `ntfsfix`（清 $LogFile）+ 多次非正常关机，让 NTFS 处于需要
+chkdsk 的状态；chkdsk 期间画面黑、CPU 忙、盘读得慢。已重新启动并留足时间观察。
+
+**下一轮优先验证顺序**：
+1. 等 ≥15 分钟看是否 chkdsk 完成并出现锁屏
+2. 若仍黑：改用 `-smp 2 -m 3072` 降负载再试（排除资源挤压）
+3. 若还黑：把 `Setup\SetupPhase` / `ImageState` 改回 OOBE 态，重新走一遍 OOBE，
+   这次在 MS 账户页直接用 BypassNRO 的「我没有 Internet → 继续受限设置」建离线账户
+   （比 net user + 离线清密码更干净）
