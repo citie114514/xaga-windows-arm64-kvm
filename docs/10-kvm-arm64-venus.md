@@ -1108,3 +1108,89 @@ HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
 | `-vnc ...,gl=on` | 此 QEMU 版本不支持（`Invalid parameter 'gl'`） |
 | QMP `input-send-event` | 底层与 sendkey 同路径，不改变会话路由 |
 | 拉回 qcow2 离线改 | win_bash 单次调用 300 秒硬上限；27 GB 需分块 65×400MiB，约 50 分钟（分块方案已验证二进制完好：md5 双方一致） |
+---
+
+## 19. 2026-12-15 08:xx —— 自动登录成功，sendkey 与 3D 同时恢复（已验证）
+
+### 19.1 突破：console 解锁 = sendkey 有效 + 3D 渲染
+
+离线写入 `AutoAdminLogon` 后启动，**在锁屏前的窗口内**实测：
+
+```
+起点                0x207 = 10
+sendkey ctrl 发 start ms-settings:  →  0x207 = 22   （+12）
+```
+
+**+12 完全复现了 RDP 连接时的行为**，证明：
+
+| 能力 | 状态 |
+|---|---|
+| console 自动登录 | ✅ 生效 |
+| sendkey（发到 console） | ✅ 恢复有效 |
+| 3D 渲染（viogpu3d 工作） | ✅ 0x207 增长 |
+| screendump | ✅ 恢复出文件（但 GL 内容为空，见 §14.3） |
+
+### 19.2 但解锁窗口只有约 10-15 分钟
+
+之后无活动，Windows 又锁屏，sendkey 再次失效（`0x207` 冻住）。
+`Ctrl+Alt+Del`、`spc`、密码三种唤醒方式全部无效 —— 与 §18 结论一致。
+
+### 19.3 要真正长期可用，必须再补三项注册表
+
+```
+; 禁用锁屏
+HKLM\SOFTWARE\Policies\Microsoft\Windows\Personalization   NoLockScreen = 1
+; 禁用屏幕保护
+HKCU\Control Panel\Desktop    ScreenSaveActive = "0"  ScreenSaveTimeOut = "0"
+; 禁用唤醒需密码
+HKLM\SOFTWARE\Policies\Microsoft\Power\PowerSettings e796bdb-100d-47d6-a2d5-f7d2daa51f51   ACSettingIndex = 0
+```
+
+（HKCU 需要改 `C:\Users\xaga\NTUSER.DAT`，或用 sendkey 在解锁窗口内执行 `reg add`）
+
+---
+
+## 20. ⚠️ 事故记录：运行中拉取 qcow2 导致镜像损坏
+
+### 20.1 事故经过
+
+为了离线改注册表，我在 **QEMU 仍在运行**的情况下 `adb pull` 了 qcow2：
+
+```
+拉取时源文件持续增长：27,021,148,160 → 27,927,379,968（多 906 MB）
+拉回的副本 = 前半部分旧数据 + 后半部分新写入 = 不一致混合
+```
+
+后续处理链：`qemu-img check -r all`（修复 refcount）→ `ntfsfix`（清脏标志）→ 挂载改 SOFTWARE → wget 传回。
+
+**结果：qcow2 结构检查通过（`No errors were found`），但 Windows 无法引导**：
+
+```
+串口停在：BdsDxe: starting Boot0001 "UEFI Misc Device"
+0x204 = 0（viogpu3d 从未加载）
+日志停止增长（1268 行不变）
+QEMU 主进程启动 1-2 分钟后消失，只剩 orphan virgl 子进程
+read_bytes: 0  write_bytes: 0   ← CPU 完全空转
+```
+
+**ESP 是完好的**（`efi/microsoft/boot/bcd`、`bootaa64.efi` 都在，之前用 `-maxdepth 3` 漏看了第 4 层）。
+所以不是引导问题，是 **Windows 文件系统层的不一致**（`qemu-img check` 只验证 qcow2 结构，验证不了 NTFS 内部一致性）。
+
+### 20.2 教训（必须写进纪律）
+
+> **绝不在 QEMU 运行时对它的磁盘做 pull/拷贝。**
+> 正确顺序：`kill QEMU` → 等待 flush 完成 → 确认文件大小稳定 → 再传输。
+
+### 20.3 设备上的可用备份清单（2026-12-15 09:xx 实测）
+
+| 文件 | 大小 | 日期 | 状态 |
+|---|---|---|---|
+| `win11final.qcow2` | 28,071,690,240 | 12-15 08:54 | ⚠️ 本次事故产生的损坏版 |
+| `win11.vhdx` | 26,008,879,104 | 12-14 01:15 | **原始 VHDX（能引导到 Windows，但 SAM 空无账户）** |
+| `win11n.raw` | 107,374,182,400 | 12-14 00:54 | ❌ 实测 `No bootable option`（无 ESP） |
+| `win11.raw` | 68,719,476,736 | 12-12 23:55 | 未测 |
+| `win11v.qcow2` | 11,822,726,044 | 12-13 21:43 | 未测（可能不完整） |
+| `win11c.qcow2` | 4,396,154,880 | 12-13 19:46 | 未测（可能不完整） |
+| PC `win11final.qcow2` | 27,994,357,760 | 12-15 08:5x | 与设备同一份损坏版 |
+
+**PC 上的 `win11arm.vhdx` 已被删除（当时为腾空间），设备上的 `win11.vhdx` 是同一份的副本。**
