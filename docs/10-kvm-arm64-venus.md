@@ -1312,3 +1312,21 @@ Could not locate saved 'MainQueueOnline' in working directory
   但需要管理员
 - 按 [OK] 之后：屏幕全黑、CPU 满载（utime +500/5s）但 read_bytes 不再增长
   （459,956,224 固定）—— 没真重启，卡死态
+### 22.6 尝试修 Boot0004 的设备路径（未成功）
+
+VARS 里的 Boot0004「Windows Boot Manager」device path 是旧盘（win11.vhdx）的 ESP：
+`partition=2 start=32768 size=614400 guid=22337EFB-...`。
+新盘 `win11clean.qcow2` 的 ESP 是 `partition=1 start=2048 size=614400 guid=A4D3CAC6-BE13-4D23-956A-2A150AA6ECF8`。
+
+做了：把 VARS 里 2 个 Boot0004 的 Hard Drive 节点改成新盘 ESP 的这组值
+（`C:\xaga-win\patch_boot0004.py`，写回 `AAVMF_VARS.new.fd` 推回设备，
+原件备份 `/data/local/tmp/dvm/fw/AAVMF_VARS.fd.bak2`）。
+
+结果：启动仍走 **Boot0002**（`UEFI QEMU NVMe Ctrl win 1`）—— 因为 `BootOrder` 的
+**当前生效实例**里 2 可能排在 4 前面（VARS 里有十几条 BootOrder 历史实例：
+`[4,2,0,1,3]`、`[2,0,1,3]`、`[0,1,3,2,4,...]`…… 要找出哪条生效需解 EDK2 varstore 的
+state bit，未做）。
+
+下一步候选：
+- 解 EDK2 varstore，改生效的 BootOrder（或加 `BootNext = 0x0004`）
+- 怀疑「BCD 不是 system store」不因 Boot0002；查 0xC0000098 的准确含义再定
