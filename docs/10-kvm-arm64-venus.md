@@ -1245,3 +1245,70 @@ win11final.qcow2 + KVM → 启动即崩，read_bytes=0
 6. dual 模式启动（libexec/virgl_render_server 改名为 .bak）
 7. 验证 0x207 增长
 ```
+
+---
+
+## 22. 2026-12-15 下午：找回干净基线 win11clean + NVMe + ramfb 出画面
+
+### 22.1 WSL 里的 `w11fresh` 是修好后的
+
+- `/home/citie/winbuild/w11fresh/install.wim` **`wimlib-imagex verify` 100% 通过**（3,520,950,655 B）
+- `win11clean.raw`（64 GiB）就在同一目录：GPT = p1 ESP 300MiB / p2 MSR 16MiB / p3 NTFS 63.7GiB
+- ESP 有 bootaa64.efi / bootmgfw.efi / bcd / boot.stl；系统区 17786 文件
+- **Setup 状态正是工作态**：
+  `SetupType=1  SetupPhase=4  OOBEInProgress=1  SystemSetupInProgress=1
+   CmdLine=oobe\windeploy.exe  SystemPartition=\Device\HarddiskVolume1`
+  `SetupPhase=4`、`LabConfig` 4 项 Bypass 也在（SYSTEM\Setup\LabConfig）
+- SAM 8192 B（初始无账户）
+
+### 22.2 转 qcow2 → 推设备 → NVMe 启动
+
+```
+qemu-img convert -f raw -O qcow2 -c win11clean.raw → 4.02 GB（同当时的 3.8GB）
+HTTP 推到设备 /data/local/tmp/vm/win11clean.qcow2
+```
+
+- **virtio-blk 起不来**：`run-kvm.sh` 用 virtio-blk 时画面 `Display output is not active`、
+  串口停 Boot0002 —— 干净镜像没注入 virtio 驱动（viostor），Windows 认不到盘
+- **换 NVMe**（Windows 自带 stornvme，零注入）：串口显示
+  `BdsDxe: starting Boot0002 "UEFI QEMU NVMe Ctrl win 1"` → **Windows 起来了**
+  （IO 有 1.13 GB 读 / 764 MB 写）
+
+### 22.3 ramfb 能看到画面
+
+virtio-gpu-pci 无驱动 → `Display output is not active`（看不到）。
+改用 `-device ramfb` 后 VNC 出画面（800×600），OCR 读出：
+
+```
+Install Windows
+Windows could not start the installation process.
+[OK]
+```
+
+### 22.4 日志：还是那两个老问题
+
+`Windows\Panther\setuperr.log`：
+
+```
+2026-12-15 06:44:06 SYSPRP BCD: File is not system store. File: \Device\HarddiskVolume1\EFI\Microsoft\Boot\BCD Status: 0
+2026-12-15 06:44:06 SYSPRP Sysprep_Specialize_Bcd: ... Status=[0xC0000098]
+2026-12-15 06:51:01 [0x0601d6] IBS InstallWindows:WdsExecuteWorkQueue failed!!![gle=0x00000006]
+```
+
+`setupact.log`：
+
+```
+Couldn't find queue 'MainQueueOnline' in contents file
+Could not locate saved 'MainQueueOnline' in working directory
+```
+
+### 22.5 已知的关键线索（下轮试）
+
+- 文档 §13 的老结论：**只有走正规启动项 Boot0004「Windows Boot Manager」，
+  bootmgr 才会创建 BCD 的 {current}，Sysprep_Online_Specialize_Bcd 才不会报 0xC0000098**。
+  当前 UEFI 走的是 **Boot0002**（自动枚举的 NVMe 项），VARS 里那 2 条 Boot0004 指向旧盘。
+  → 试给新盘建 Boot0004 / 改 BootOrder 让其指向本盘
+- 另一个备选：docs/05 §12 给了**手工 bcdedit 建 BCD** 的完整命令（含 `{bootmgr}` 的写法），
+  但需要管理员
+- 按 [OK] 之后：屏幕全黑、CPU 满载（utime +500/5s）但 read_bytes 不再增长
+  （459,956,224 固定）—— 没真重启，卡死态
