@@ -329,6 +329,47 @@ adb shell su -c 'cat /proc/misc | grep kvm'
 
 > ⚠️ 这一步最容易踩的坑：Dism++ 之类工具释放出来的盘 **ESP 是空的**，必须自己 `bcdboot`，否则开机找不到可引导设备。
 
+#### 2026-12-16 实测补充：**引导必须用 `bcdboot` / Windows 原生生成的 BCD，不要手改 ISO 模板**
+
+这一条是踩过 `0xC0000098` 之后确认的。症状是 specialize 阶段弹
+「Windows 安装程序无法将 Windows 配置为此计算机的硬件上运行」，`Panther\setuperr.log` 里：
+
+```
+SYSPRP BCD: File is not system store. File: \Device\HarddiskVolume1\EFI\Microsoft\Boot\BCD Status: 0
+SYSPRP Sysprep_Specialize_Bcd: There was an error opening the system store. Status=[0xC0000098]
+```
+
+**根因是 BCD 不完整**，不是 TPM / Secure Boot / SAM / SID。硬对照（同一台机、同样 QEMU 参数）：
+
+| 项 | 失败那次 | 成功那次 |
+|---|---|---|
+| `ESP\EFI\Microsoft\Boot\BCD` | 20,480 B | **24,576 B + BCD.LOG/LOG1/LOG2 + BOOTSTAT.DAT** |
+| BCD 对象数 | **8（= ISO 模板原样）** | **10+** |
+| `{bootmgr}` 的 Elements | 缺 `11000001`(device)、`12000002`(path) | **两者齐全** |
+| 默认项 | Windows Setup / ramdisk（要 `boot.wim`） | **`"Windows 11"` → `\Windows\system32\winload.efi`** |
+
+失败那次的 BCD 是用 `hivexsh` 把 ISO 里的模板改出来的「类 bcdboot」产物 —— 结构对不上，
+`Sysprep_Online_Specialize_Bcd` 打开时判定「不是 system store」。
+换成 Windows 自己生成的那份（`dism`+`bcdboot` 或 Dism++ 释放出来的）后，
+specialize 一次通过，完整走完 OOBE。
+
+```bash
+# 正确姿势（WinPE 里）
+diskpart → select partition 1 → assign letter=S
+           select partition 3 → assign letter=W
+bcdboot W:\Windows /s S: /f UEFI /v
+# 核对
+bcdedit /store S:\EFI\Microsoft\Boot\BCD /enum
+```
+
+完整证据与 OOBE 全流程 OCR 记录见
+[gpu/FINDING-2026-12-16-woa11-qcow2-boot-ok.md](gpu/FINDING-2026-12-16-woa11-qcow2-boot-ok.md)。
+
+> 另一个容易误判的：启动后**长期黑屏 + CPU 满载 + 读盘很慢**，不是卡死。
+> 看 `SYSTEM\ControlSet001\Control\Session Manager` 的 `BootExecute`，
+> 若是 `"autocheck autochk *"`，就是 `autochk` 在扫脏卷 —— **耐心等 ≥30 分钟**，
+> 别 kill。反复 `kill -9` QEMU 会不断重新置脏标志，越 kill 越慢。
+
 ### 第 3 步：推到手机并启动
 
 ```bash
