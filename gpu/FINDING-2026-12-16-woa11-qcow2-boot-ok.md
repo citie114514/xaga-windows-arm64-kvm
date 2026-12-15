@@ -251,3 +251,37 @@ chkdsk 的状态；chkdsk 期间画面黑、CPU 忙、盘读得慢。已重新�
 3. 若还黑：把 `Setup\SetupPhase` / `ImageState` 改回 OOBE 态，重新走一遍 OOBE，
    这次在 MS 账户页直接用 BypassNRO 的「我没有 Internet → 继续受限设置」建离线账户
    （比 net user + 离线清密码更干净）
+## 11. 黑屏真因：`autocheck autochk *` 在跑 chkdsk（不是卡死）
+
+离线读 `SYSTEM\ControlSet001\Control\Session Manager`：
+
+```
+"BootExecute" = hex(7):61,00,75,00,74,00,6f,00,63,00,68,00,65,00,63,00,6b,00,
+                      20,00,61,00,75,00,74,00,6f,00,63,00,68,00,6b,00,20,00,2a,00,00,00
+                          → "autocheck autochk *"
+"AutoChkTimeout" = 0x00000008
+```
+
+**这就是那次「10 分钟只读 1.6 GB、全黑、CPU 满载」的原因**：NTFS 脏标志被置上
+（本轮多次 `kill -9` QEMU + 多次 `ntfsfix` 造成），内核在 Session Manager 阶段
+跑 `autochk`，扫整个 20 GB 卷。autochk 期间画面本来就黑、CPU 忙、盘按元数据顺序慢慢读。
+
+所以那不是死循环，也不是 fix5 改坏了什么 —— **是耐心问题**。上一次只等了 10 分钟，
+对一个 20 GB、又是 qcow2 叠加的设备侧存储来说不够。
+
+### 11.1 处置
+
+- **正解**：让它跑完一次。启动后不要 kill，留 ≥30 分钟；autochk 完成后会正常进登录屏，
+  且脏标志被清掉，之后每次启动都恢复正常速度。
+- **不要**离线删 `BootExecute` —— 那只是跳过检查，文件系统不一致会留着，后患更大。
+
+### 11.2 顺带核对到的镜像状态（E:\xaga-vm\woa11.qcow2，20,308,754,432 B）
+
+```
+SYSTEM\Setup         : CmdLine="" SetupType=0 SystemSetupInProgress=0 OOBEInProgress=0 SetupPhase=0
+SOFTWARE Setup\State : ImageState = IMAGE_STATE_COMPLETE
+SOFTWARE OOBE         : DefaultAccountSAMName=xaga  LaunchUserOOBE=0  DefaultAccountAction=0  BypassNRO=1
+Winlogon              : AutoAdminLogon=0  DefaultUserName=xaga  DefaultPassword=""
+SAM                   : Administrator(已启用) / defaultuser0 / xaga(*BLANK*)
+ESP                   : \EFI\Boot\bootaa64.efi 3,120,480 B + \EFI\Microsoft\Boot\bootmgfw.efi + BCD 32,768 B
+```
