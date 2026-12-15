@@ -1194,3 +1194,54 @@ read_bytes: 0  write_bytes: 0   ← CPU 完全空转
 | PC `win11final.qcow2` | 27,994,357,760 | 12-15 08:5x | 与设备同一份损坏版 |
 
 **PC 上的 `win11arm.vhdx` 已被删除（当时为腾空间），设备上的 `win11.vhdx` 是同一份的副本。**
+---
+
+## 21. 2026-12-15 09:xx 备份全面核查：可用镜像全线告急
+
+### 21.1 逐一实测结果（KVM 实机，非推测）
+
+| 镜像 | 大小 | 启动结果 |
+|---|---|---|
+| `win11final.qcow2`（我改坏的） | 28.1 GB | ❌ QEMU 启动 1-2 分钟后崩溃，`read_bytes=0`，日志停在 1268 行 |
+| `win11.vhdx`（原始 VHDX） | 26.0 GB | ⚠️ 能启动到 Windows，但画面为**纯蓝色无文字**（无账户卡在 OOBE/恢复） |
+| `win11.raw` | 68.7 GB | ❌ `failed to load Boot0002 "UEFI Misc Device" ... Not Found` |
+| `win11n.raw` | 107 GB | ❌ `No bootable option or device was found` |
+| `win11v.qcow2` | 11.8 GB | 未测（体积过小，疑不完整） |
+| `win11c.qcow2` | 4.4 GB | 未测（疑不完整） |
+
+### 21.2 关键对照：KVM 本身没问题
+
+```
+win11.vhdx   + KVM → 正常跑，有画面（蓝色）
+win11final.qcow2 + KVM → 启动即崩，read_bytes=0
+```
+
+**同一套 QEMU/KVM 配置，只有 qcow2 崩 → 确认是 qcow2 文件本身损坏，不是虚拟化层问题。**
+
+### 21.3 损坏的深层原因（两个叠加）
+
+1. **运行中拉取**（主因）：QEMU 持续写盘时 `adb pull`，副本是「旧数据 + 新数据」的不一致混合
+2. **`qemu-img check -r all` 激进修复**（次因）：它修了 refcount，但对不一致的簇可能造成进一步错位
+
+`qemu-img check` 报 `No errors` 只说明 **qcow2 容器结构合法**，
+不代表 **NTFS 文件系统内部一致** —— 这两层检查是分开的。
+
+### 21.4 仍然成立的资产（未受损）
+
+- `win11.vhdx`（26 GB）：**能启动到 Windows**，只是缺账户。这是目前唯一有 Windows 引导能力的镜像
+- 固化在文档里的全部配置知识：dual 模式参数、venus-only render server 改名、viogpu3d v0.5 安装顺序、自动登录注册表项、sendkey 边界
+- `drv3d/` 与 `drv3d_v05/` 两套驱动包（PC 上）
+- `boot-win-dual.sh` / `patch_autologon.sh` / `rdp-drive.rdp` 等脚本
+
+### 21.5 重建所需步骤（按已验证的顺序）
+
+```
+1. 用 win11.vhdx 启动（能引导）
+2. 解决 specialize 硬件检查失败（项目历史难题，见 FINDING-2026-12-13）
+   或：改用能通过 OOBE 建账户的方式
+3. 建本地账户 xaga
+4. 离线写入 AutoAdminLogon + NoLockScreen + ScreenSaveActive=0
+5. 装 viogpu3d v0.5（必须先 pnputil /delete-driver 卸载其它版本）
+6. dual 模式启动（libexec/virgl_render_server 改名为 .bak）
+7. 验证 0x207 增长
+```
