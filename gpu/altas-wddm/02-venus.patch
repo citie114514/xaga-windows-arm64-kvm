@@ -1,0 +1,26 @@
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -1403,10 +1403,10 @@
+ 
+         let context_init = ContextInit {
+             tag: ESCAPE_CONTEXT_INIT_TAG,
+-            capset_id: CapsetId::Virgl2,
++            capset_id: CapsetId::Venus,
+             num_rings: 64,
+             debug_name: {
+-                const NAME: &str = "virgl-system-win32";
++                const NAME: &str = "venus-system-win32";
+ 
+                 let mut buffer = [0u8; 64];
+                 buffer[..NAME.len()].copy_from_slice(&NAME.as_bytes());
+@@ -1415,8 +1415,8 @@
+             },
+         };
+ 
+-        if let Err(e) = device.init_context(uapi::CapsetMask::VIRGL2, &context_init) {
+-            error!("{}: failed to initialize system virgl context: {:?}", function!(), e);
++        if let Err(e) = device.init_context(uapi::CapsetMask::VENUS, &context_init) {
++            error!("{}: failed to initialize system Venus context: {:?}", function!(), e);
+             return e.to_u32();
+         }
+     } else {

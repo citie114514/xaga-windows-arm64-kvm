@@ -1,0 +1,18 @@
+--- a/.cargo/config.toml
++++ b/.cargo/config.toml
+@@ -1,7 +1,7 @@
+ [build]
+-target = "x86_64-pc-windows-msvc"
++target = "aarch64-pc-windows-msvc"
+ 
+-[target.x86_64-pc-windows-msvc]
++[target.aarch64-pc-windows-msvc]
+ linker = "rust-lld"
+ rustflags = [
+   "--cfg", "windows_raw_dylib",
+@@ -39,4 +39,4 @@
+ ]
+ 
+ [unstable]
+-build-std = ["core", "alloc", "std"]
++build-std = ["core", "alloc"]

@@ -1,0 +1,141 @@
+--- a/gpu-wddm/src/lib.rs
++++ b/gpu-wddm/src/lib.rs
+@@ -687,11 +687,25 @@
+     status
+ }
+ 
++// Only passive callbacks publish. Paging and submission paths only set bits.
++static TEST03_SEEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
++fn test03_step(stage: &str, value: u32) {
++    use core::sync::atomic::{AtomicU32, Ordering};
++    static SEQ: AtomicU32 = AtomicU32::new(0);
++    if unsafe { wdk::wdm::KeGetCurrentIrql() } != 0 { return; }
++    let n = SEQ.fetch_add(1, Ordering::Relaxed);
++    if n < 96 {
++        let seen = TEST03_SEEN.load(Ordering::Relaxed);
++        bringup::record(&alloc::format!("T03_{n:02}_{stage}_seen{seen:02x}"), value);
++    }
++}
++
+ unsafe extern "C" fn create_allocation(adapter: HANDLE, create_allocation: *mut DXGKARG_CREATEALLOCATION) -> NTSTATUS {
+     trace!("{}", function!());
+ 
+     let gpu = check_handle!(adapter: Adapter);
+     let create_allocation = check_arg!(mut create_allocation);
++    test03_step("Alloc", create_allocation.NumAllocations);
+ 
+     info!(
+         "{}: DxgkDdiCreateAllocation enter num_allocations={} private_size={}",
+@@ -765,6 +779,7 @@
+     trace!("{}", function!());
+     let device = check_handle_arc!(device: Device);
+     let open_allocation = check_arg!(open_allocation);
++    test03_step("Open", open_allocation.NumAllocations);
+     let allocations = slice_from_raw_parts_mut(open_allocation.pOpenAllocation, open_allocation.NumAllocations as _);
+     use core::sync::atomic::AtomicU32;
+     static OPEN_ENTER: AtomicU32 = AtomicU32::new(0);
+@@ -890,6 +905,7 @@
+ unsafe extern "C" fn get_standard_allocation_driver_data(adapter: HANDLE, standard_allocation: *mut DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA) -> NTSTATUS {
+     trace!("{}", function!());
+     let standard_allocation = check_arg!(mut standard_allocation);
++    test03_step("Std", standard_allocation.StandardAllocationType.0 as u32);
+ 
+     if standard_allocation.pResourcePrivateDriverData.is_null() ||
+        standard_allocation.pAllocationPrivateDriverData.is_null() ||
+@@ -995,6 +1011,7 @@
+ }
+ 
+ unsafe extern "C" fn build_paging_buffer(adapter: HANDLE, build_paging_buffer: *mut DXGKARG_BUILDPAGINGBUFFER) -> NTSTATUS {
++    TEST03_SEEN.fetch_or(1, core::sync::atomic::Ordering::Relaxed);
+     //warn!("{}: {:?}", function!(), unsafe { (*build_paging_buffer).Operation });
+     //let guard = logger::set_log_level_temp(log::LevelFilter::Trace);
+ 
+@@ -1372,6 +1389,10 @@
+     // Wouldn't it be nice to have some private data here?
+     // If only we had something...
+     let create_context = check_arg!(mut create_context);
++    test03_step("CtxNode", create_context.NodeOrdinal);
++    test03_step("CtxFlags", (create_context.Flags.SystemContext() as u32)
++        | ((create_context.Flags.GdiContext() as u32) << 1)
++        | ((create_context.Flags.VirtualAddressing() as u32) << 2));
+ 
+     let Some(engine) = Engine::try_from_node_ordinal(create_context.NodeOrdinal) else {
+         error!("{}: unsupported engine: {}", function!(), create_context.NodeOrdinal);
+@@ -1415,10 +1436,14 @@
+             },
+         };
+ 
++        test03_step("VenusBegin", 4);
+         if let Err(e) = device.init_context(uapi::CapsetMask::VENUS, &context_init) {
+             error!("{}: failed to initialize system Venus context: {:?}", function!(), e);
+-            return e.to_u32();
++            let status = e.to_u32();
++            test03_step("VenusError", status);
++            return status;
+         }
++        test03_step("VenusOk", 4);
+     } else {
+         /* Honor VirtualAddressing only for engines that already advertise
+          * GpuMmuSupported (Copy / Other). Graphics must stay a 1 MB physical
+@@ -1446,10 +1471,13 @@
+         }
+     }
+ 
++    test03_step("CtxDma", create_context.ContextInfo.DmaBufferSize);
++    test03_step("CtxReturnPrivate", create_context.ContextInfo.DmaBufferPrivateDataSize);
+     STATUS::SUCCESS.to_u32()
+ }
+ 
+ unsafe extern "C" fn destroy_context(context: HANDLE) -> NTSTATUS {
++    test03_step("DestroyCtx", 0);
+     trace!("{}", function!());
+ 
+     if context.is_null() {
+@@ -1463,6 +1491,7 @@
+ }
+ 
+ unsafe extern "C" fn present(context: HANDLE, present: *mut DXGKARG_PRESENT) -> NTSTATUS {
++    TEST03_SEEN.fetch_or(2, core::sync::atomic::Ordering::Relaxed);
+     trace!("{}", function!());
+     let context = check_handle_arc!(context: DeviceContext);
+     let present = check_arg!(mut present);
+@@ -1548,6 +1577,7 @@
+ }
+ 
+ unsafe extern "C" fn submit_command(adapter: HANDLE, submit_command: *const DXGKARG_SUBMITCOMMAND) -> NTSTATUS {
++    TEST03_SEEN.fetch_or(4, core::sync::atomic::Ordering::Relaxed);
+     diag::hit(Stat::SubmitEnter);
+     let gpu = check_handle!(adapter: Adapter);
+     let submit_command = check_arg!(submit_command);
+@@ -1960,6 +1990,7 @@
+ */
+ 
+ unsafe extern "C" fn submit_command_virtual(adapter: HANDLE, submit_command_virtual: *const DXGKARG_SUBMITCOMMANDVIRTUAL) -> NTSTATUS {
++    TEST03_SEEN.fetch_or(8, core::sync::atomic::Ordering::Relaxed);
+     trace!("{}", function!());
+ 
+     let gpu = check_handle!(adapter: Adapter);
+@@ -2012,6 +2043,7 @@
+ */
+ 
+ unsafe extern "C" fn set_root_page_table(adapter: HANDLE, set_page_table: *const DXGKARG_SETROOTPAGETABLE) {
++    TEST03_SEEN.fetch_or(16, core::sync::atomic::Ordering::Relaxed);
+     if set_page_table.is_null() {
+         warn!("{}: set_page_table is null", function!());
+         return;
+@@ -2022,6 +2054,7 @@
+ }
+ 
+ unsafe extern "C" fn get_root_page_table_size(adapter: HANDLE, get_root_page_table_size: *mut DXGKARG_GETROOTPAGETABLESIZE) -> u64 {
++    TEST03_SEEN.fetch_or(32, core::sync::atomic::Ordering::Relaxed);
+     warn!("{}: stub", function!());
+     0
+ }
+@@ -2047,6 +2080,7 @@
+ }
+ 
+ unsafe extern "C" fn create_process(adapter: HANDLE, create_process: *mut DXGKARG_CREATEPROCESS) -> NTSTATUS {
++    test03_step("CreateProcess", 0);
+     diag::hit(Stat::CreateProcessEnter);
+     trace!("{}", function!());
+     let gpu = check_handle!(adapter: Adapter);
