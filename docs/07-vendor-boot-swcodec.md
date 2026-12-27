@@ -17,7 +17,7 @@
 | 组合 | KVM | 编解码（录屏/串流/图片） | 说明 |
 |---|---|---|---|
 | 原厂 tee + 原厂 vendor_boot | ❌ | ✅ 硬编 | 正常日用（没 KVM）|
-| **NoGZ tee + 原厂 vendor_boot** | ✅ | ❌ **失效** | 只有 KVM（gotcha #13 的裸组合）|
+| **NoGZ tee + 原厂 vendor_boot** | ✅ | ❌ **失效** | 只有 KVM（排障第 2 条 的裸组合）|
 | **NoGZ tee + 改过 vendor_boot** | ✅ | ✅ **软编回退可用** | **两者兼得** ⭐（本方案，已验证）|
 
 ---
@@ -185,7 +185,7 @@ adb shell su -c 'dd if=/data/local/tmp/vb_orig.img of=/dev/block/by-name/vendor_
 adb reboot
 ```
 
-回退后：恢复「NoGZ tee + 原厂 vendor_boot」= KVM ✓ + 编解码失效 ✗（gotcha #13 裸组合）。
+回退后：恢复「NoGZ tee + 原厂 vendor_boot」= KVM ✓ + 编解码失效 ✗（排障第 2 条 裸组合）。
 连 tee 一起回退原厂 = 完全的原始状态。
 
 ---

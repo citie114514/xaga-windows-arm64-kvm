@@ -8,6 +8,7 @@ This page covers: **how to launch**, **what every QEMU flag means**, **how to se
 ---
 
 ## 1. Launching
+Use an existing bootable ARM64 disk and the [launch script](../../scripts/boot-win.sh).
 
 ```bash
 # Run on the phone after pushing the script (requires root)
@@ -209,28 +210,6 @@ adb shell su -c 'export LD_LIBRARY_PATH=/system/lib64; \
 - **Without `-c`**: about 90 seconds, but roughly 2 GB larger
 - The result can be used directly as a qcow2 disk (`format=qcow2`), or converted back to vhdx with `qemu-img convert`
 
-### Restoring / swapping the disk
-
-Put the backup image back in `win.vhdx`'s place. Use `restore-disk.sh`, which:
-
-1. Reads the file header and **detects the format** (VHDX / QCOW2 / VHD)
-2. Compares against free space on `/data` and errors out rather than writing half a file
-3. **Warns before overwriting** an existing target (3 seconds, Ctrl-C works)
-4. Computes a **sha256** after copying
-
-```bash
-adb push win.vhdx /data/local/tmp/
-adb shell su -c 'sh /data/local/tmp/restore-disk.sh /data/local/tmp/win.vhdx'
-```
-
-> ⚠️ **Don't** just `adb push win.vhdx /data/media/0/DroidVM/` —
-> adb's normal privileges cannot write to that directory (it's root-only) and you'll get
-> `permission denied`. Push to `/data/local/tmp` first, then move it as root.
-> `restore-disk.sh` already handles this.
-
-**If it's a QCOW2 disk** (for example restoring from the compressed snapshot above), remember to change
-`format=vhdx` to `format=qcow2` in `boot-win.sh`, otherwise QEMU refuses to open it.
-
 ### Checking the current state
 
 ```bash
@@ -261,4 +240,3 @@ adb shell su -c 'df -h /data | tail -1'
 ## 7. Next steps
 
 - **Troubleshooting** → [05-gotchas.md](05-gotchas.md)
-- **Want mainline Linux + KDE** → [06-mainline.md](06-mainline.md)

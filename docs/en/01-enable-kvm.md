@@ -279,7 +279,6 @@ smp: Brought up 1 node, 2 CPUs
 
 With `/dev/kvm` in place:
 
-- **Install Windows 11 ARM64** → [03-windows-vm.md](03-windows-vm.md)
 - **Learn how to use and tune QEMU** → [04-usage.md](04-usage.md)
 - **Hit a problem** → [05-gotchas.md](05-gotchas.md)
 

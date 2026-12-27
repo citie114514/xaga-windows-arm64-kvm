@@ -137,11 +137,11 @@ adb shell su -c "/apex/com.android.virt/bin/crosvm --no-syslog run --disable-san
    - 基座对不对（Step 1 表）
    - 救砖：`fastboot flash tee_a tee_a_backup.img` + `fastboot reboot`（**实测有效，只动 tee_a**）
 2. **卡第二屏 > 5 分钟** → 可能刷了错批次：回退备份，换正确基座成品
-3. **`/dev/kvm` 在但 QEMU 报错** → 查 [docs/05-gotchas.md](../../docs/05-gotchas.md)：
+3. **`/dev/kvm` 在但 QEMU 报错** → 查 [QEMU 参数说明](../../docs/04-usage.md)：
    `-cpu host` 必须配 `taskset f0`；VNC 端口是 display 号（`:0`=5900）；`LD_LIBRARY_PATH=/system/lib64`
 4. **回退后一切恢复**（录屏/串流/QQ 图片）→ 这正常，见下方代价说明
 
-## ⚠️ 必须告知用户的代价（gotcha #13，2026-10-08 更新）
+## ⚠️ 必须告知用户的代价（排障第 2 条，2026-10-08 更新）
 
 **裸 NoGZ 组合**（tee 补丁 + 原厂 vendor_boot）：硬件视频编解码失效（VCP 握手断）——
 Moonlight ✗ UU远程 ✗ QQ图片 ✗ 录屏 0 字节 ✗。
@@ -156,11 +156,6 @@ Moonlight ✗ UU远程 ✗ QQ图片 ✗ 录屏 0 字节 ✗。
 
 应用检测不受影响（KeyMint/Gatekeeper/Widevine/指纹全走 TEE S-EL1，与 EL2 无关）；
 但 BL 解锁的 `verifiedbootstate=orange` 本来就过不了 Play Integrity，与刷 tee 无关。
-
-## Windows 虚拟机速查
-
-启动：`adb shell su -c 'sh /data/local/tmp/boot-win.sh'` → `adb forward tcp:5900 tcp:5900` → VNC 连 `127.0.0.1:5900`。
-磁盘制作/驱动注入/常见报错见 [docs/03](../../docs/03-windows-vm.md) 与 [docs/04](../../docs/04-usage.md)。
 
 ## 边界声明
 

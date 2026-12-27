@@ -47,45 +47,7 @@ Windows 安装程序无法将 Windows 配置为在此计算机的硬件上运行
 
 ---
 
-## 2. 本轮真正修好的东西：ESP 引导
-
-用户的 VHDX 里 **ESP 是空的**（只有 `System Volume Information`，0 个文件），
-所以 UEFI 原话是：
-
-```
-BdsDxe: failed to load Boot0001 "UEFI QEMU NVMe Ctrl nvme 1" ...: Not Found
->>Start PXE over IPv4.
-PXE-E16: No valid offer received.
-```
-
-### 修法（`gpu/scripts/fix-esp.sh`）
-
-1. `qemu-img check -r all` 回放 VHDX 未提交日志（否则报
-   `opened read-only, but contains a log that needs to be replayed`）
-2. `qemu-nbd -c /dev/nbd0` + `partprobe` 挂载（**必须 partprobe，nbd 分区扫描不稳定**）
-3. 从 ISO 取 `efi/boot/bootaa64.efi`（2,622,784 B），放到 ESP 两个默认路径：
-   `\efi\boot\bootaa64.efi` 与 `\efi\microsoft\boot\bootmgfw.efi`
-4. 拷模板 BCD + 字体 + `boot.stl`
-5. 用 `bcd-fix.py` 把 BCD 的 default 项从 **Windows Setup(ramdisk, 需要 boot.wim)**
-   改造成 **partition 型引导项**：
-   - `11000001`/`21000001` → 88 字节 partition device element
-     （device GUID 全 0 + `ptype=6` + partid + `tabletype=0(GPT)` + diskid）
-   - `12000002` → `\Windows\system32\winload.efi`
-   - `12000004` → `Windows 11`
-   - 删除 `26000010`（ramdisk 标志）
-6. LabConfig 写 SYSTEM hive（BypassTPMCheck / BypassSecureBootCheck / BypassRAMCheck / BypassCPUCheck）
-
-### 一个坑：bootmgfw.efi 是 WOF 重解析点
-
-Windows 分区里 `\Windows\Boot\EFI\bootmgfw.efi` 与 WinSxS 里的同名文件
-**都是 reparse point**（`unsupported reparse tag 0x80000017`，WOF 压缩），
-ntfs-3g 读不了，`cp` 报 `cannot stat`。
-
-→ 直接用 ISO 的 `bootaa64.efi`（同代 26100.x，可直接引导 26300）。
-
----
-
-## 3. 修复后进展
+## 2. 修复后进展
 
 ```
 之前：BdsDxe: failed to load ... Not Found → 落 UEFI Shell / PXE
@@ -98,7 +60,7 @@ ntfs-3g 读不了，`cp` 报 `cannot stat`。
 
 ---
 
-## 4. 结论与剩余方向
+## 3. 结论与剩余方向
 
 **这不是镜像、不是引导、不是参数问题。** 是 Windows 的 specialize（PnP 硬件枚举）
 拒绝在这套虚拟硬件上继续。
@@ -121,9 +83,3 @@ C. 若确认是 ACPI，给 QEMU 传 -acpitable 补 TPM/电池设备
 ```
 
 ---
-
-## 5. 交付脚本
-
-- `gpu/scripts/fix-esp.sh` —— 给任何「Dism++ 释放后 ESP 空」的镜像补引导（可复用）
-- `gpu/scripts/bcd-fix.py` —— BCD Setup→partition 改造，接受 disk/part GUID 参数
-- `gpu/scripts/vhdx2qcow2.sh` —— VHDX → qcow2（含日志回放提示）

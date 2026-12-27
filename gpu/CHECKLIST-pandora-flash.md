@@ -158,8 +158,8 @@ adb shell getprop ro.boot.slot_suffix
 需要先升级 root 方案。本项目为了 KVM 改过 tee / vendor_boot，
 root 方案可能是特定版本，**升级前要确认不会破坏 KVM 的 tee 补丁**。
 
-这一点需要查项目文档 [`../../docs/01-enable-kvm.md`](../../docs/01-enable-kvm.md)
-和 [`../../docs/07-vendor-boot-swcodec.md`](../../docs/07-vendor-boot-swcodec.md)，
+这一点需要查项目文档 [`../docs/01-enable-kvm.md`](../docs/01-enable-kvm.md)
+和 [`../docs/07-vendor-boot-swcodec.md`](../docs/07-vendor-boot-swcodec.md)，
 确认 root 方案与 KVM 补丁的关系。
 
 ---

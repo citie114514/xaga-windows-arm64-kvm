@@ -45,24 +45,18 @@ I PanProbe: PANPROBE_RESULT driver=Mesa 26.3.0-devel (git-795ca7ff3e, p0175) pas
 
 ---
 
-## 为什么必须分成两条
+## 宿主与来宾的 ABI
 
-xaga 上 GPU 加速的真正分水岭不是 GPU 型号，也不是 DXVK 版本，而是 **libc ABI**：
+Venus 通过协议连接来宾与宿主渲染器，各进程分别使用与自身 ABI 匹配的库。x86 的 VMVGA 研究已迁至 [AtlasVM-Mali](https://github.com/citie114514/AtlasVM-Mali/blob/master/docs/09-tcg-x64-vmvga.md)。
 
-- **路线 A（vmvga）**：QEMU、DXVK、Vulkan loader、ICD 全部在**同一个进程**里。宿主 QEMU 若用 glibc，就 `dlopen` 不进 bionic 的 Mali/PanVK 驱动 → 必崩。所以 **QEMU 与 DXVK 都必须编成 bionic**。
-- **路线 B（Venus）**：guest 侧 venus ICD（glibc）通过 socket 与宿主 `virgl_render_server`（bionic）通信，**进程隔离天然解决 ABI 问题**。
-
-这也是为什么 AtlasVM 的 vmvga 方案在 xaga 上抄不过来：它带的是 **glibc 版 `libvulkan_freedreno.so`**（链接 `ld-linux-aarch64.so.1`），只认 Adreno；Mali 没有 glibc 版驱动。
 
 ---
 
 ## 硬约束（先说清楚，省得白干）
 
 1. **xaga 内核只有 `mali_kbase`，没有 `panthor`**。所以上游 PanVK（走 panthor DRM ioctl）用不了，只能用 `panvk-kbase-android` 那种直接对 `/dev/mali0` 的移植版。
-2. **厂商 Mali 驱动只能 import dma-buf，不能 export**（DroidHost 实测 `dma_buf features 0x4`）。这堵死 Venus 路线用厂商驱动当 renderer 的可能，但 **PanVK advertise 了 `VK_EXT_external_memory_dma_buf`**，能导出。
-3. **路线 A 反而不需要导出能力**——vmvga 的 DXVK 与 Vulkan 同进程，只要有一个 DXVK 能接受的驱动就行。这是 Mali 上唯一绕开导出缺陷的 3D 方案。
-4. **vmvga 对 ARM64 guest 无效**：VMware 没有 ARM64 版 SVGA3D 驱动（Broadcom 官方文档明确）。路线 A 只能配 x86 guest。
-5. **Android EGL 缺 `EGL_EXT_image_dma_buf_import`**：零拷贝 AHB 呈现不可行，只能走 `wl_shm` CPU 拷贝 / VNC。
+2. 厂商驱动在已测 dma-buf 配置下返回 `0x4`，支持导入。其他配置和 PanVK 的导出能力需按资源类型单独验证。
+3. **Android EGL 缺 `EGL_EXT_image_dma_buf_import`**：零拷贝 AHB 呈现不可行，只能走 `wl_shm` CPU 拷贝 / VNC。
 
 ---
 
@@ -120,33 +114,12 @@ adb shell su -c 'sh /data/local/tmp/probe-gpu.sh'
 ```bash
 bash gpu/build/build-panvk-check.sh gpu/releases/panvk.so
 ```
-
-判 bionic / glibc —— 这决定这个 `.so` 能不能被 Android 侧 `dlopen`，是路线 A 成立的前提。
-
----
-
-## 决策树
-
-```
-probe-gpu.sh 输出
-│
-├─ PanVK 枚举失败 ────────────────► 记录 CSF uAPI 日志，评估是否要自己补 G610 路径
-│
-├─ PanVK apiVersion ≥ 1.3
-│   ├─ 有 maintenance5 + robustness2
-│   │   ├─ 想要 x86 Windows ──────► 路线 A（vmvga + DXVK 2.7）
-│   │   └─ 想要 ARM64 Windows ────► 路线 B（B1 2D 立刻可交付，B2/B3 分阶段）
-│   └─ 缺 maintenance5 ──────────► DXVK 降级链 2.7 → 2.0 → 1.10
-│
-└─ 只有厂商 Mali 可用
-    └─ 路线 A 仍可行（vmvga 不需要导出）；路线 B 的 Venus 会卡在导出
-```
+检查动态库的 libc 类型，确认与加载它的进程兼容。
 
 ---
 
 ## 文档
 
-- [`docs/09-tcg-x64-vmvga.md`](../docs/09-tcg-x64-vmvga.md) — 路线 A 完整流程
 - [`docs/10-kvm-arm64-venus.md`](../docs/10-kvm-arm64-venus.md) — 路线 B 三档（B1/B2/B3）
 
 ---

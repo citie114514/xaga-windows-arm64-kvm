@@ -2,8 +2,6 @@
 # run-kvm.sh —— 完全复现「上次成功」的 DroidVM 启动栈
 #
 # 依据（仓库内已确认的基线）：
-#   docs/03-windows-vm.md  ：盘是 build-windows-vhdx.ps1 做的（bcdboot + 12 驱动 + LabConfig）
-#   scripts/phone/boot-win.sh：QEMU 参数原文
 #   APK 解出实测          ：QEMU 10.0.2 (40,115,505 B) + edk2-qemu.fd (3,145,728 B) + 23 个 .so
 #
 # 与我这几天错误配置的差异（全部已修正）：

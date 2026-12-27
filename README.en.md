@@ -34,7 +34,7 @@
 >
 > **Back to stock usage**: flash stock tee + stock vendor_boot + reboot → everything restored ✓
 >
-> Full measurements and rollback: [docs/05-gotchas.md #13](docs/05-gotchas.md)
+> Full measurements and rollback: [docs/en/05-gotchas.md #2](docs/en/05-gotchas.md)
 >
 
 ![Windows 11 ARM64 desktop](images/final-1080.png)
@@ -121,8 +121,8 @@ fastboot reboot
 
 > ⚠️ **The engineering preloader only removes auth for WRITING — it does NOT disable image verification
 > at boot** ✗. `sbc_en` is still read from eFuse and is still **1**, and ATF is still verified on every
-> boot ✓ So "a modified ATF must be signed" is unchanged — see [docs/05](docs/05-gotchas.md) and
-> [appendix-atf-reverse](docs/appendix-atf-reverse.md).
+> boot ✓ So "a modified ATF must be signed" is unchanged — see
+> [appendix-atf-reverse](docs/en/appendix-atf-reverse.md).
 
 **→ The recommended full order**:
 
@@ -140,7 +140,6 @@ fastboot reboot
 | Your situation | Recommendation |
 |---|---|
 | **You want to stay on Android** and just run a Windows / ARM Linux VM | ✅ **This is the project** — see [Quick start](#quick-start) |
-| You want **mainline Linux + KDE** (like the [kde-yyds](https://space.bilibili.com/2008726064) video) | See [docs/en/06-mainline.md](docs/en/06-mainline.md) |
 | You do not have root | ❌ This project cannot help you (TCG is not discussed) |
 | Your device is not MT6895 | ⚠️ The idea generalizes, but the `tee` patch needs your model's TEE/LK pair (see [docs/02](docs/en/02-build-and-sign.md)) |
 
@@ -168,7 +167,7 @@ patched / you need to build your own**.
 
 ⚠️ **A patch is built for one `tee` base** — prefer the one built for yours (more conservative, fewer
 > variables). **A cross-base patch does boot** ✓ (measured 2026-10-07) but is **not recommended**:
-> more variables, and the hardware-decoding cost is identical (see item 13).
+> more variables, and the hardware-decoding cost is identical (see item 2).
 > If you must, **back up first** and **give it 3 minutes**.
 >
 > ⚠️ **Every boot after flashing hangs at the second screen for about 1–2 minutes** before reaching
@@ -189,7 +188,7 @@ patched / you need to build your own**.
 
 ## Quick start
 
-### Step 1 — Enable KVM
+### Enable KVM
 
 #### Option A (recommended): download the release bundle, run one script
 
@@ -271,7 +270,7 @@ adb shell su -c 'cat /proc/misc | grep kvm'
 >
 > Telling them apart: **second screen + device visible in adb = normal, wait** ✓;
 > **first screen, or a black screen falling into fastboot = real failure** ✗.
-> See [docs/05](docs/en/05-gotchas.md) item 12.
+> See [docs/05](docs/en/05-gotchas.md) item 1.
 
 > **Don't want to build it yourself?** Prebuilt, signed images live in
 > [`tee/`](tee/) with the exact base-firmware hash each one targets — and
@@ -279,52 +278,6 @@ adb shell su -c 'cat /proc/misc | grep kvm'
 > **Prefer the patch built for your `tee` base** — but a cross-base one does boot (measured); it just takes 3 minutes on first boot.
 > ⚠️ Also note: **every boot after flashing a patch hangs at the second screen for about
 > 1–2 minutes** — that is normal, not a brick. Don't rush into fastboot.
-
-### Step 2 — Build a Windows 11 ARM64 disk (one script)
-
-No hypervisor install, no running the installer inside a VM — a bootable VHDX is built
-straight from the ISO, entirely from the command line:
-
-```powershell
-# Extract the ARM64 virtio drivers (needs 7-Zip)
-.\extract-virtio.ps1 -Iso D:\virtio-win.iso -OutDir .\virtio-arm64-w11
-
-# Build the disk straight from a Windows 11 ARM64 ISO
-# (run in an ADMIN PowerShell)
-.\build-windows-vhdx.ps1 -Iso D:\Win11_ARM64.iso -DriversDir .\virtio-arm64-w11
-```
-
-The script handles: partitioning → `dism /Apply-Image /Compact:ON` → **`bcdboot` to write
-the boot files** → **driver injection** → verifying
-`bootmgfw.efi` is actually ARM64.
-
-> ⚠️ The easiest trap here: disks produced by tools like Dism++ have an **empty ESP**, so
-> you must run `bcdboot` yourself or the firmware finds no bootable device.
-
-### Step 3 — Push it to the phone and boot
-
-```bash
-# Push the on-device scripts first (they live in scripts/phone/)
-adb push scripts/phone/boot-win.sh scripts/phone/stop-vm.sh scripts/phone/restore-disk.sh /data/local/tmp/
-adb shell su -c 'chmod 755 /data/local/tmp/*.sh'
-
-# Put the disk in place (restore-disk.sh checks format and free space, then verifies sha256)
-adb push win.vhdx /data/local/tmp/win.vhdx
-adb shell su -c 'sh /data/local/tmp/restore-disk.sh /data/local/tmp/win.vhdx'
-
-# Boot (the script waits for port 5900 and re-checks the actual port afterwards)
-adb shell su -c 'sh /data/local/tmp/boot-win.sh'
-adb forward tcp:5900 tcp:5900                    # VNC is pinned to 5900
-# Point your VNC client at 127.0.0.1:5900 (no password)
-```
-
-> Lost your disk or moving to a new one? Just run `restore-disk.sh <image>` — it detects
-> VHDX / QCOW2 / VHD, checks free space on `/data`, asks before overwriting, and finally
-> verifies with sha256.
-
-The first boot runs OOBE and takes 5–15 minutes. On the network page, choose
-**"I don't have internet"** → **"Continue with limited setup"** to create a local account —
-that is the least painful path.
 
 ---
 
@@ -335,66 +288,27 @@ that is the least painful path.
 | [README.md](README.md) | Chinese version of this README |
 | [docs/en/01-enable-kvm.md](docs/en/01-enable-kvm.md) | **Full KVM enablement**: the principle, verification-chain analysis, flashing and validation |
 | [docs/en/02-build-and-sign.md](docs/en/02-build-and-sign.md) | **Build & signing walkthrough**: what the NoGZ patch changes, how pwnage signs, handling oversized images |
-| [docs/en/03-windows-vm.md](docs/en/03-windows-vm.md) | The Windows 11 ARM64 disk: applying the image, writing boot files, injecting drivers |
 | [docs/en/04-usage.md](docs/en/04-usage.md) | **Usage**: every QEMU flag explained, VNC, networking, performance tuning |
-| [docs/en/05-gotchas.md](docs/en/05-gotchas.md) | **Gotcha list** (13 entries) — every trap we actually hit |
-| [docs/en/06-mainline.md](docs/en/06-mainline.md) | Going further: mainline Linux + KDE on the same device |
+| [docs/en/05-gotchas.md](docs/en/05-gotchas.md) | Boot delays and software video codecs |
 | [tee/](tee/) | **Prebuilt signed `tee` images** + the base-firmware compatibility table + `verify.sh` |
 | [profiles/](profiles/) | Firmware profiles (ATF/LK offset definitions) |
 | [tools/](tools/) | Reverse-engineering tools to re-locate offsets for new firmware |
-| [scripts/](scripts/) | One-click scripts (build VHDX / extract drivers / enable KVM) |
-| [scripts/phone/](scripts/phone/) | **On-device scripts**: `boot-win.sh`, `stop-vm.sh`, `restore-disk.sh`, `qemu-wrapper.sh` |
+| [scripts/](scripts/) | KVM enablement and firmware tools |
 
-> 📖 The in-depth docs under `docs/` are currently written in Chinese. The READMEs, the
-> scripts and all script output are bilingual or English-friendly, and the scripts are
-> heavily commented — issues and PRs with translations or fixes are very welcome.
 
 ---
 
 ## FAQ
 
-**Q: Why can't I connect to VNC?**
-
-Two separate cases — don't mix them up:
-
-**① Launching via this project's `boot-win.sh` (the command-line route)**
-> In QEMU's `-vnc host:N`, `N` is the **display number** and the port is `5900 + N`.
-> Writing `-vnc :5900` actually listens on **11800**, not 5900.
-> Worse, when the port is taken QEMU **does not error — it silently moves to the next
-> display** (→ 5901). That is why `scripts/phone/boot-win.sh` waits for the port to free
-> up and then re-checks which port QEMU actually bound.
-
-**② Launching via DroidVM's own config**
-> There are two more traps here:
-> - `screens.*.vnc.port` defaults to **`-1`**, meaning "pick one automatically" — so
->   **the port can differ on every launch**, and whatever you forwarded with
->   `adb forward tcp:5900` has nothing listening on it
-> - Configs created inside the app **don't work on their own** (no `-netdev`, no balloon —
->   they need a wrapper script to patch the arguments), while **hand-editing `vms.json`
->   makes the app unable to read it**
->
-> **That is why this project just uses the command-line route**: port pinned to 5900,
-> full control over every argument. See [scripts/phone/README.md](scripts/phone/README.md).
-
 **Q: Does Windows get GPU acceleration?**
-> **No — that is a hard limit.** virtio-win's `viogpudo` is a display driver with
-> **no 3D capability**, and Windows has no virgl driver (that is Linux-only). So the
-> Windows guest is always software-rendered. For a GPU-accelerated VM you need the
-> [mainline Linux route](docs/en/06-mainline.md) with a Linux guest.
-
-**Q: It feels laggy — what should I tune?**
-> It is mostly about the **display path**. Adding `-vnc ...,lossy=on` cuts the per-frame
-> payload from 3.0 MB down to **0.36 MB (1/8.3)**. We also measured the adb forward tunnel
-> at **276 MB/s**, so the network is not the bottleneck — don't waste time tuning it.
-> See [docs/04](docs/en/04-usage.md).
+> `viogpudo` provides 2D display support. ARM64 Windows 3D acceleration is still under evaluation.
 
 **Q: Can I do this without root?**
 > No. Without root you cannot modify `tee_a`, and without that there is no KVM.
 > See the warning above.
 
 **Q: Can I use a different Windows version?**
-> You need an **ARM64** build of Windows. x64 Windows on ARM is emulation-only (extremely
-> slow) and not worth attempting.
+> The Dimensity 8100 is an ARM64 SoC. It does not support x86-to-x86 KVM virtualization.
 
 **Q: Will patching `tee` break app integrity checks (banking apps, Play Integrity, DRM)?**
 > **No — we tested it.** The patch only changes **who owns EL2**; it does not touch the

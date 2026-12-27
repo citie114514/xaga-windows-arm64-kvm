@@ -49,7 +49,7 @@
 >
 > **回到纯日用**：刷回原厂 tee + 原厂 vendor_boot + 重启 → 全部恢复 ✓
 >
-> 完整实测与回退方法：[docs/05-gotchas.md 第 13 条](docs/05-gotchas.md)
+> 完整实测与回退方法：[docs/05-gotchas.md 第 2 条](docs/05-gotchas.md)
 >
 ![Windows 11 ARM64 桌面](images/final-1080.png)
 
@@ -115,7 +115,7 @@ fastboot reboot
 
 > ⚠️ **工程 preloader 只让“写入”免授权，不会关掉“启动时的镜像校验”** ✗
 > `sbc_en` 仍然从 eFuse 读、实测值仍然是 **1**，ATF 每个启动都还在被校验 ✓
-> 所以**改了 ATF 就必须签名**这一点不变 —— 详见 [docs/05](docs/05-gotchas.md) 与
+> 所以**改了 ATF 就必须签名**这一点不变 —— 详见
 > [appendix-atf-reverse](docs/appendix-atf-reverse.md)
 
 **→ 推荐的完整顺序**：
@@ -154,7 +154,6 @@ adb shell su -c 'dd if=/dev/block/by-name/preloader_raw_a bs=4096 2>/dev/null | 
 | 你的情况 | 建议 |
 |---|---|
 | **想留在 Android**，只是想跑个 Windows/ARM Linux 虚拟机 | ✅ **就是本项目** —— 见[快速开始](#快速开始) |
-| 想折腾**主线 Linux + KDE**（和 [kde-yyds](https://space.bilibili.com/2008726064) 那个视频一样） | 见 [docs/06-mainline.md](docs/06-mainline.md)（同机主线已相当完整） |
 | 没有 Root | ❌ 本项目帮不了你（TCG 方案不在讨论范围内） |
 | 不是 MT6895 设备 | ⚠️ 原理通用，但 `tee` 补丁需要你机型的 TEE/LK 配对（见 [docs/02](docs/02-build-and-sign.md)） |
 
@@ -201,7 +200,7 @@ bash tee/verify.sh <serial>        # 指定设备
 
 > ⚠️ **补丁是按 `tee` 基座构建的** —— 推荐用同基座的（更保守、变量更少）。
 > **跨基座也实测能启动** ✓（2026-10-07），但**不推荐**：
-> 变量更多，而且硬件解码失效的代价一样存在（见第 13 条）。
+> 变量更多，而且硬件解码失效的代价一样存在（见第 2 条）。
 > 实在要用就记得**先备份**、**给它 3 分钟**。
 >
 > ⚠️ **刷完补丁后开机，第二屏会卡约 1~2 分钟**才进系统 —— 这是正常的，
@@ -220,7 +219,7 @@ bash tee/verify.sh <serial>        # 指定设备
 
 ## 快速开始
 
-### 第 1 步：开启 KVM
+### 开启 KVM
 
 #### 方式 A（推荐）：下载发行版压缩包，跑一个脚本
 
@@ -310,95 +309,7 @@ adb shell su -c 'cat /proc/misc | grep kvm'
 > 把一个本来能好的开机变成真的进不了系统 ✗。**等 3 分钟** ✓
 >
 > 怎么区分「正常慢」和「真失败」：**停在第二屏 + adb 能看到设备 = 正常，等** ✓；
-> **停在第一屏，或黑屏后自动进 fastboot = 真失败** ✗。详见 [docs/05](docs/05-gotchas.md) 第 12 条。
-
-### 第 2 步：做一个 Windows 11 ARM64 磁盘（一键脚本）
-
-不用装虚拟机、不用在 VM 里跑安装程序 —— 全程命令行直接从 ISO 做出可引导的 VHDX：
-
-```powershell
-# 抽 virtio ARM64 驱动（需要 7-Zip）
-.\extract-virtio.ps1 -Iso D:\virtio-win.iso -OutDir .\virtio-arm64-w11
-
-# 从 Windows 11 ARM64 ISO 直接做盘
-# （管理员 PowerShell）
-.\build-windows-vhdx.ps1 -Iso D:\Win11_ARM64.iso -DriversDir .\virtio-arm64-w11
-```
-
-脚本自动完成：分区 → `dism /Apply-Image /Compact:ON` → **`bcdboot` 写引导** → **注入驱动** → 校验 `bootmgfw.efi` 是 ARM64。
-
-> ⚠️ 这一步最容易踩的坑：Dism++ 之类工具释放出来的盘 **ESP 是空的**，必须自己 `bcdboot`，否则开机找不到可引导设备。
-
-#### 2026-12-16 实测补充：**引导必须用 `bcdboot` / Windows 原生生成的 BCD，不要手改 ISO 模板**
-
-这一条是踩过 `0xC0000098` 之后确认的。症状是 specialize 阶段弹
-「Windows 安装程序无法将 Windows 配置为此计算机的硬件上运行」，`Panther\setuperr.log` 里：
-
-```
-SYSPRP BCD: File is not system store. File: \Device\HarddiskVolume1\EFI\Microsoft\Boot\BCD Status: 0
-SYSPRP Sysprep_Specialize_Bcd: There was an error opening the system store. Status=[0xC0000098]
-```
-
-**根因是 BCD 不完整**，不是 TPM / Secure Boot / SAM / SID。硬对照（同一台机、同样 QEMU 参数）：
-
-| 项 | 失败那次 | 成功那次 |
-|---|---|---|
-| `ESP\EFI\Microsoft\Boot\BCD` | 20,480 B | **24,576 B + BCD.LOG/LOG1/LOG2 + BOOTSTAT.DAT** |
-| BCD 对象数 | **8（= ISO 模板原样）** | **10+** |
-| `{bootmgr}` 的 Elements | 缺 `11000001`(device)、`12000002`(path) | **两者齐全** |
-| 默认项 | Windows Setup / ramdisk（要 `boot.wim`） | **`"Windows 11"` → `\Windows\system32\winload.efi`** |
-
-失败那次的 BCD 是用 `hivexsh` 把 ISO 里的模板改出来的「类 bcdboot」产物 —— 结构对不上，
-`Sysprep_Online_Specialize_Bcd` 打开时判定「不是 system store」。
-换成 Windows 自己生成的那份（`dism`+`bcdboot` 或 Dism++ 释放出来的）后，
-specialize 一次通过，完整走完 OOBE。
-
-```bash
-# 正确姿势（WinPE 里）
-diskpart → select partition 1 → assign letter=S
-           select partition 3 → assign letter=W
-bcdboot W:\Windows /s S: /f UEFI /v
-# 核对
-bcdedit /store S:\EFI\Microsoft\Boot\BCD /enum
-```
-
-完整证据与 OOBE 全流程 OCR 记录见
-[gpu/FINDING-2026-12-16-woa11-qcow2-boot-ok.md](gpu/FINDING-2026-12-16-woa11-qcow2-boot-ok.md)。
-
-> 另一个容易误判的：启动后**长期黑屏 + CPU 满载 + 读盘很慢**，不是卡死。
-> 看 `SYSTEM\ControlSet001\Control\Session Manager` 的 `BootExecute`，
-> 若是 `"autocheck autochk *"`，就是 `autochk` 在扫脏卷 —— **耐心等 ≥30 分钟**，
-> 别 kill。反复 `kill -9` QEMU 会不断重新置脏标志，越 kill 越慢。
-
-### 第 3 步：推到手机并启动
-
-```bash
-# 先把手机端脚本推上去（都在 scripts/phone/）
-adb push scripts/phone/boot-win.sh scripts/phone/stop-vm.sh scripts/phone/restore-disk.sh /data/local/tmp/
-adb shell su -c 'chmod 755 /data/local/tmp/*.sh'
-
-# 把磁盘放到位（restore-disk.sh 会检查格式、空间，并校验 sha256）
-adb push win.vhdx /data/local/tmp/win.vhdx
-adb shell su -c 'sh /data/local/tmp/restore-disk.sh /data/local/tmp/win.vhdx'
-
-# 启动（脚本会自己等 5900 空闲、启动后核对端口）
-adb shell su -c 'sh /data/local/tmp/boot-win.sh'
-adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
-# VNC 客户端连 127.0.0.1:5900（无密码）
-```
-
-> 磁盘丢了或换新盘时，直接跑 `restore-disk.sh <镜像>` 即可 ——它会自动识别
-> VHDX / QCOW2 / VHD、检查 `/data` 剩余空间、必要时确认覆盖，最后算 sha256 校验。
-
-> 💡 **想要 KVM 和录屏 / 串流 / QQ 图片同时可用？**
-> 再刷一个 vendor_boot 软编回退补丁（改 dtb 2 字节，框架回退软编）：
-> ```powershell
-> .\scripts\flash-vendor-boot.ps1
-> ```
-> 详见 [docs/07-vendor-boot-swcodec.md](docs/07-vendor-boot-swcodec.md)
-
-首次开机会跑 OOBE，5~15 分钟。到「连接网络」那页选 **【我没有 Internet 连接】** →
-**【继续执行受限设置】** 建本地账户最省事。
+> **停在第一屏，或黑屏后自动进 fastboot = 真失败** ✗。详见 [docs/05](docs/05-gotchas.md) 第 1 条。
 
 ---
 
@@ -408,7 +319,7 @@ adb forward tcp:5900 tcp:5900                    # VNC 固定 5900
 > [`gpu/STATUS.md`](gpu/STATUS.md) ·
 > [`gpu/FINDING-venus-mali-import-fix.md`](gpu/FINDING-venus-mali-import-fix.md)
 >
-> 本节只讲 **KVM 路线**。TCG 路线另开仓库。
+> 本节只讲 **KVM 路线**。TCG 资料见 [AtlasVM-Mali](https://github.com/citie114514/AtlasVM-Mali/blob/master/docs/09-tcg-x64-vmvga.md)。
 
 ### 现在能用的
 
@@ -590,92 +501,34 @@ Windows ARM64 guest 要拿到 Vulkan，需要 virtio-gpu 的 **WDDM 2.0 渲染�
 
 | 文件 | 内容 |
 |---|---|
-| [README.en.md](README.en.md) | **English version of this README**（一句话原理 + 完整三步骤）|
+| [README.en.md](README.en.md) | **English version of this README**（一句话原理 + 开启 KVM）|
 | [docs/01-enable-kvm.md](docs/01-enable-kvm.md) | **开启 KVM 完整流程**：原理、校验链分析、刷入与验证 （[English](docs/en/01-enable-kvm.md)）|
 | [docs/02-build-and-sign.md](docs/02-build-and-sign.md) | **构建与签名步骤详解**：NoGZ 补丁怎么改、pwnage 怎么签、超分区怎么处理 （[English](docs/en/02-build-and-sign.md)）|
-| [docs/03-windows-vm.md](docs/03-windows-vm.md) | Windows 11 ARM64 磁盘：释放镜像、写引导、绕过 TPM、注入驱动 （[English](docs/en/03-windows-vm.md)）|
 | [docs/04-usage.md](docs/04-usage.md) | **使用方法**：QEMU 参数逐条说明、VNC、网络、性能调优 （[English](docs/en/04-usage.md)）|
-| [docs/05-gotchas.md](docs/05-gotchas.md) | **坑清单**（13 条，全是我们踩过的）| （[English](docs/en/05-gotchas.md)）|
-| [docs/06-mainline.md](docs/06-mainline.md) | 进阶：换主线 Linux + KDE 的路线 （[English](docs/en/06-mainline.md)）|
+| [docs/05-gotchas.md](docs/05-gotchas.md) | 刷机后启动异常与视频编解码回退（[English](docs/en/05-gotchas.md)） |
 | [docs/appendix-atf-reverse.md](docs/appendix-atf-reverse.md) | **附录：preloader 逆向结论**（SBC 来自 eFuse、两段式 `[SBC]` 校验链、ATF 装载点）（[English](docs/en/appendix-atf-reverse.md)）|
 | [tee/](tee/) | **成品 tee 镜像**（已签名，可直接刷）+ 适配基座对照表 |
 | [profiles/](profiles/) | 固件 profile（ATF/LK 偏移定义）|
 | [tools/](tools/) | 为新固件重新定位 profile 的逆向工具 |
-| [scripts/](scripts/) | 一键脚本（构建 VHDX / 提驱动 / 开 KVM）|
+| [scripts/](scripts/) | 开启 KVM 与固件刷写工具 |
 | [docs/07-vendor-boot-swcodec.md](docs/07-vendor-boot-swcodec.md) | **vendor_boot 软编回退补丁（已验证）**：让 KVM 和录屏 / 串流 / 图片共存 |
-| [scripts/write-boot-manual.ps1](scripts/write-boot-manual.ps1) | **绕开 `bcdboot` 手工写 UEFI 引导**（宿主开了 Secure Boot 时，`bcdboot` 会因缺 `EFI_EX` 而失败 —— 见 [docs/05](docs/05-gotchas.md) 第 12 条）|
 | [scripts/flash-vendor-boot.ps1](scripts/flash-vendor-boot.ps1) | **一键刷 vendor_boot 软编回退补丁**：KVM 与录屏/串流共存（自动备份+基座匹配+回读校验）|
-| [scripts/phone/](scripts/phone/) | **手机端脚本**：`boot-win.sh` 启动 / `stop-vm.sh` 停止 / `restore-disk.sh` 恢复磁盘 / `qemu-wrapper.sh` 让 DroidVM 应用自己也能跑 |
 | [gpu/](gpu/) | **GPU 加速子系统**：两条独立路线的总览、ICD、补丁清单、探测脚本（[README](gpu/README.md)）|
 | [gpu/STATUS.md](gpu/STATUS.md) | **GPU 加速进度（诚实版）**：严格区分「已实测」与「待验证」，含与已有工作的边界说明 |
-| [docs/09-tcg-x64-vmvga.md](docs/09-tcg-x64-vmvga.md) | **路线 A：x86 + vmvga**（宿主侧 DXVK，配 TCG）。含 G1 闸门实测记录 |
 | [docs/10-kvm-arm64-venus.md](docs/10-kvm-arm64-venus.md) | **路线 B：ARM64 + Venus/PanVK**（B1 2D / B2 Linux vkcube / B3 Windows 3D）|
 
 ---
 
 ## 常见问题
 
-**Q: 为什么 VNC 连不上？**
-
-两种情况要分开看，别混：
-
-**① 用本项目 `boot-win.sh` 启动（命令行路线）**
-> QEMU 的 `-vnc host:N` 里 `N` 是 **display 号**，端口 = `5900 + N`。
-> 写成 `-vnc :5900` 实际监听的是 **11800**（不是 5900！）。
-> 而且端口被占时 QEMU **不报错，而是静默挪到下一个 display**（→ 5901），
-> 所以 `scripts/phone/boot-win.sh` 会先等端口空闲、启动后再核对实际端口。
-
-**② 用 DroidVM 应用自己的配置启动**
-> 这里还有三个坑：
-> - `vms.json` 里 `screens.*.vnc.port` 的默认值是 **`-1`**，意思是「自动挑一个」
->   —— **每次启动端口都可能不一样** ✗，你 `adb forward tcp:5900` 转发的端口没人听
-> - 应用**手动创建**的 VM 用 `-pflash` 加载固件，要求固件文件正好 **64 MiB**，
->   而自带固件只有 768 KiB → 直接报
->   `cfi.pflash01 ... requires 67108864 bytes ... provides 786432 bytes` ✗
->   （修复思路：把固件补零到 64 MiB，见 [docs/05](docs/05-gotchas.md) 第 8(d) 条）
-> - 应用自己建的配置**本身就跑不起来**（缺 `-netdev` 和 balloon，需要包装脚本补）；
->   而**手改 `vms.json` 又会让应用读不出来** ✗
->
-> **所以本项目直接走命令行路线**，绕开这些：端口固定 5900、参数完全可控。
-> 细节见 [scripts/phone/README.md](scripts/phone/README.md)。
-
-> **📌 2026-12-07 更新：GPU 加速正在做，进度见 [gpu/STATUS.md](gpu/STATUS.md)**
->
-> 已完成：PanVK 41/41 · venus 渲染链路 · Mali 兼容层 6 特性 · apiVersion 1.4 · QEMU 11.1.2 编到 Android（带 `venus=on`）
-> 待验证：KVM + venus 联合（需要一台有 KVM 的设备在线）
-
 **Q: Windows 有没有 GPU 加速？**
-> **分三档看，不要混成一件事** ✗：
->
-> **① 2D 显示加速 —— 已支持** ✓
-> `-device virtio-gpu-pci` + virtio-win 的 `viogpudo`（WDDM display-only）。能改分辨率、桌面不花屏。
-> 但 `viogpudo` **没有 3D 能力**，Win11 的 DWM 会自动退到 **WARP**（微软软件光栅化）——
-> 桌面合成 / Office / 浏览器 / 视频完全够用，卡的是游戏和重度 3D。
->
-> **② ARM64 的 3D 硬件加速 —— 分阶段推进中** ⚠️
-> 走 `virtio-gpu` + **Venus** + 宿主 **PanVK** 的路线，**不是** virgl（那是 Linux 客机的路径）。
-> 关键前提已实测通过：PanVK 在本机（Mali-G610 v10）上 **41/41 全通过**
-> （`kbase: CSF driver, uAPI version 1.18`、`queue_group_create layout=32`）。
-> 剩下的拼图是 `viogpu3d`（WDDM-on-Venus，上游仍是 draft）。
-> 详见 [docs/10-kvm-arm64-venus.md](docs/10-kvm-arm64-venus.md) 与 [gpu/](gpu/)。
->
-> **③ x86 Windows 的 3D 加速 —— 另一条独立路线** ⚠️
-> 用 **vmvga**（QEMU 宿主侧跑 DXVK）+ **TCG**，只适用于 Win7 / Vista / XP 这类 x86 客机。
-> 它和 KVM + ARM64 完全不通用（VMware 没有 ARM64 版 SVGA3D 驱动）。
-> 详见 [docs/09-tcg-x64-vmvga.md](docs/09-tcg-x64-vmvga.md)。
->
-> **Linux 客机的 GPU 加速**仍是 [主线 Linux 路线](docs/06-mainline.md) 的领域，那是第三件事。
-
-**Q: 卡顿怎么办？**
-> 主要看**显示路径**。加 `-vnc ...,lossy=on` 能把每帧数据量从 3.0 MB 降到 **0.36 MB（1/8.3）**。
-> 另外实测 adb 转发隧道有 **276 MB/s**，所以网络本身不是瓶颈 —— 别在网络上瞎折腾。
-> 详见 [docs/04](docs/04-usage.md)。
+> `viogpudo` 提供 2D 显示。ARM64 Windows 的 3D 加速仍在验证，进度见 [KVM 与 Venus](docs/10-kvm-arm64-venus.md)。
 
 **Q: 能不能不 Root？**
 > 不能。没有 Root 就改不了 `tee_a`，也就没有 KVM。见上面的警告。
 
 **Q: 能不能用别的 Windows 版本？**
-> 需要 **ARM64** 的 Windows。x64 的在 ARM 上只能软件模拟（极慢），没有意义。
+> 天玑 8100 为 ARM64 SoC，不支持 x86 to x86 的 KVM 虚拟化。
 
 **Q: 刷了 `tee` 会不会影响日用（银行 App / Play Integrity / DRM / 视频解码）？**
 
@@ -707,7 +560,6 @@ Windows ARM64 guest 要拿到 Vulkan，需要 virtio-gpu 的 **WDDM 2.0 渲染�
 
 **→ 结论** ✓
 > 功能上可以日用（装 swcodec 补丁后），软编有性能/功耗损耗，重度视频场景不佳。
-> 想要完整 GPU 加速的虚拟机 → 走 [主线 Linux](docs/06-mainline.md) 路线。
 > 完整实测见 [tee/README.md](tee/README.md)。
 
 ---

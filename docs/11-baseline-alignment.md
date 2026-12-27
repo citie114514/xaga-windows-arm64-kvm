@@ -7,22 +7,7 @@
 
 ## 1. 上次用的到底是什么（仓库内证据）
 
-**不是手工 Dism++**，而是 `scripts/build-windows-vhdx.ps1` 自动流程（见 `docs/03-windows-vm.md`）：
-
-```
-[1] 挂 ISO，自动挑 ARM64 映像
-[2] 建动态 VHDX + 分区：MSR(16M) + Windows(NTFS) + ESP(FAT32, 300M)
-[3] dism /Apply-Image /Compact:ON          ← CompactOS，实测只占 ~10 GB
-[4] bcdboot G:\Windows /s S: /f UEFI       ← 最容易漏的一步
-    并校验 bootmgfw.efi 的 PE machine == 0xAA64
-[5] 离线注入 LabConfig（BypassTPMCheck 等 5 项）
-[6] dism /Add-Driver /Recurse              ← 成功 12 个 / 不适用 0 个
-    注入后 13 个 .sys 全部 machine=0xAA64
-```
-
-**盘大小 100 GiB**（不是这次 VHDX 的 2 TiB）。
-
-启动用 `scripts/phone/boot-win.sh`，关键参数（原文）：
+使用已有的 ARM64 磁盘。对照 [KVM 启动脚本](../gpu/scripts/run-kvm.sh) 检查以下参数。
 
 ```
 Q=/data/data/cn.classfun.droidvm/usr/bin/qemu-system-aarch64
@@ -69,117 +54,9 @@ LD_LIBRARY_PATH=/system/lib64
 
 ---
 
-## 3. 本轮已完成的准备
+## 3. 【2026-12-13 23:00】**决定性发现：DroidVM 自带的 edk2-qemu.fd 是坏的，serial 指纹逐字节吻合**
 
-| 项 | 状态 |
-|---|---|
-| DroidVM APK 拉取 | ✅ 76.83 MB，`--ssl-no-revoke` 后首次即过 |
-| QEMU 10.0.2 解出 | ✅ `usr/bin/qemu-system-aarch64`（已验证 `-version` 输出 10.0.2） |
-| edk2-qemu.fd 解出 | ✅ 3,145,728 B |
-| 依赖库解出 | ✅ `usr/lib/` 23 个 .so（含 `libslirp.so`，缺它会 `CANNOT LINK EXECUTABLE`） |
-| 推到设备 | ✅ `/data/local/tmp/dvm/`（bin / fw / lib / share） |
-| `vgabios-ramfb.bin` | ✅ 已从 `qemu-share` 取出（28,672 B）—— **DroidVM 的 share 里没有这个文件**，用 ramfb 必须补 |
-| VHDX ESP 修复 | ✅ `win11arm.vhdx` 的 ESP 原本为空（0 文件），已补 bootaa64.efi + BCD(改造) + 字体，共 24 文件，回读 `\Windows\system32\winload.efi` |
-| 一键启动脚本 | ✅ `gpu/scripts/run-kvm.sh`（`sh -n` / `dash -n` 均通过） |
-
----
-
-## 4. 待办（设备本次已离线）
-
-1. 设备重连（无线调试端口每次都变，`gpu/scripts/adbconn.sh` 会自动扫）
-2. 推 `win11arm.vhdx`（23 GB）到 `/data/local/tmp/vm/win11.vhdx`
-3. 推 `vgabios-ramfb.bin` 到 `/data/local/tmp/dvm/share/qemu/`（若要用 ramfb）
-4. `su -c 'sh /data/local/tmp/run-kvm.sh /data/local/tmp/vm/win11.vhdx virtio'`
-5. **首次启动 5~15 分钟、会自己重启一两次，绝对不要 kill**（这是 key：反复 kill 会让 specialize 半完成，之后必报 "无法将 Windows 配置为在此计算机的硬件上运行"）
-
----
-
-## 5. 关于 200+ 驱动失败
-
-`virtio-win-0.1.302` 全 ISO 有 **323 个 INF**，`w11/ARM64` 只有 **12 个**。
-Dism++ 递归导入整个文件夹 → 按「架构 × OS 版本」全量尝试 → 失败 200+ 属正常（DISM 会校验并拒绝不匹配项，不会装错）。
-
-**上次 `dism /Add-Driver /Recurse` 的输出是「成功 12 个，不适用 0 个」** —— 走的是精确的 `virtio-arm64-w11` 目录，
-而不是整个 ISO。所以那 200+ 失败**不影响结果**，只是导入范围过宽。
-
----
-
-## 6. 【2026-12-13 22:15】关键补充：上次用的镜像版本与截图实证
-
-### 6.1 三张截图的 OCR 结论（本地 tesseract 5.5 + chi_sim，未外发）
-
-`about-kvm-vm.png`（设置 → 系统 → 系统信息）：
-
-```
-本地账户 citie
-显卡         ：virt-10.0
-磁盘         ：100 GB
-RAM          ：4.00 GB
-系统类型     ：64 位操作系统
-设备 ID      ：5C7020BE-8869-...-8EAB-COBA41FBAA2
-```
-
-`cpu-z-bench.png`：CPU-Z **Ver. 1.05 arm64** 完整界面（CPU / Mainboard / Memory / Graphics / About 页签 + Stress CPU 按钮）
-→ **证明上次是真进桌面、系统完整可用**（不只是停在 OOBE）
-
-`final-1080.png`：1080p 桌面截图（壁纸+图标，OCR 无法提取结构化信息）
-
-### 6.2 三个数字推翻之前的假设
-
-| 项 | 截图实证 | 我这次用的 | 结论 |
-|---|---|---|---|
-| 显卡名 | **`virt-10.0`** | ramfb / QEMU 11.1.2 | QEMU **10.0** 的 virtio-gpu 设备串，与 DroidVM APK 解出的 10.0.2 吻合 |
-| 磁盘 | **100 GB** | 2 TiB | 上次是 `build-windows-vhdx.ps1` 默认 `-SizeGB 100` |
-| 内存 | **4.00 GB** | 4096 MB | 一致 ✓ |
-
-### 6.3 用户确认的基线
-
-1. **上次是原版 ISO**（不是精简版）
-2. **成功进入系统，一切功能正常**
-3. QEMU 提取自 **DroidVM 的 APK**
-4. 上次**还没有 AtlasVM**
-5. 唯一新增变量是 **GPU 加速**
-
-### 6.4 新增候选镜像（22H2 精简优化版，可选替代）
-
-用户从「小白之家（AtlasVM 作者）」群里找到，来源：
-
-- Bilibili：<https://www.bilibili.com/read/cv22000289>
-- 酷安：<https://www.coolapk.com/feed/43593409>
-- 远景：<https://bbs.pcbeta.com/viewthread-1960088-1-1.html>
-- **原始发布页（WINOS 转载）**：<https://www.winos.me/archives/3344.html>
-  - 作者标记 **【XBZJ】**（= 小白之家）
-  - 下载：<https://www.123pan.com/s/ggx0Vv-nt2id>（123 云盘，免登录，**需 4 位提取码**）
-
-镜像文件（发布页原文）：
-
-```
-Windows_11_构架[Arm64]_版本[专业版]_版本号[22621.1265.230201-0243]_语言[ZH-CN]_带更新.esd
-  安装盘 3.11 GB (3,343,648,832 字节) / 释放后 9.98 GB
-Windows_11_构架[Arm64]_版本[专业版]_版本号[22621.1265.230201-0243]_语言[ZH-CN]_无更新.esd
-  安装盘 2.05 GB (2,211,058,628 字节) / 释放后 7.65 GB
-```
-
-**为什么这个版本值得试**（发布页列出的优化里相关的几条）：
-
-- **跳过 OOBE 微软在线账户** ← 正好解决我们卡在 OOBE 的问题
-- 禁用 Windows Defender（组件已删）、禁用系统更新
-- UAC 调整为从不通知
-- 保留安全中心 / 视频编辑 / 录音机 / 游戏 / 便签
-
-**注意**：格式是 **`.esd`**（不是 `.wim`），需要用 `wimlib-imagex` 处理（本机已装，支持 LZMS 解压）。
-如果 wimlib 拒绝，可先用 `dism /Export-Image /SourceIndex:N /DestinationImageFile:x.wim /Compress:max` 转成 WIM。
-
-### 6.5 待用户补充
-
-**123 云盘的 4 位提取码** —— 链接 `https://www.123pan.com/s/ggx0Vv-nt2id` 打开后要输入。
-我试了 `nt2id` 与 `nt2i`（输入框 maxlength=4）都不通过。
-
----
-
-## 7. 【2026-12-13 23:00】**决定性发现：DroidVM 自带的 edk2-qemu.fd 是坏的，serial 指纹逐字节吻合**
-
-### 7.1 现象 vs issue 原文，完全一致
+### 3.1 现象 vs issue 原文，完全一致
 
 我这次用 DroidVM 的 `edk2-qemu.fd` + `-bios` 启动，serial 输出是：
 
@@ -195,7 +72,7 @@ ab=000 c=400 1234564
 
 **逐字节相同。** 这不是巧合，是同一个缺陷。
 
-### 7.2 issue 的诊断（作者已定位根因）
+### 3.2 issue 的诊断（作者已定位根因）
 
 `issues/droidvm-2` 的要点：
 
@@ -215,7 +92,7 @@ ab=000 c=400 1234564
 > BdsDxe: loading Boot0002 "UEFI QEMU QEMU CD-ROM " ...
 > ```
 
-### 7.3 sha256 三方核对（本机实测）
+### 3.3 sha256 三方核对（本机实测）
 
 | 文件 | 大小 | sha256 | 判定 |
 |---|---|---|---|
@@ -227,7 +104,7 @@ ab=000 c=400 1234564
 本机 Ubuntu resolute 的 qemu-efi-aarch64 已改为 **2,097,152 字节**。两者都是标准 AAVMF，
 大小不同但都是 `-bios` 可用格式。**关键不是字节数，是别用 DroidVM 那个 build。**
 
-### 7.4 这条发现改写了之前的结论
+### 3.4 这条发现改写了之前的结论
 
 之前我把 `Display output is not active` 归因为「缺 viogpu 驱动」，**这个判断需要修正**：
 
@@ -257,24 +134,3 @@ System32\drivers 实测：
 ```
 
 **换标准 AAVMF 是第一步，而且是必须先做的一步。**
-
-### 7.5 下一步（待设备重连）
-
-```bash
-# 1) 推标准固件
-adb push QEMU_EFI_STD.fd /data/local/tmp/dvm/fw/QEMU_EFI_STD.fd
-
-# 2) 用标准固件启动（其余与 boot-win.sh 完全一致）
-su -c 'sh run-kvm.sh /data/local/tmp/vm/win11.vhdx virtio /data/local/tmp/dvm/fw/QEMU_EFI_STD.fd'
-
-# 3) 判据：serial 出现 "UEFI firmware" 或 "BdsDxe" 即为固件起来了
-#    仍只有 ab=000 c=400 1234564 → 说明这个 build 也不行，换 64 MiB pflash 版
-```
-
-### 7.6 备好的文件
-
-| 文件 | 位置 |
-|---|---|
-| 标准 AAVMF（2 MB，`-bios`） | `C:\xaga-win\QEMU_EFI_STD.fd` |
-| 标准 AAVMF（64 MB，pflash） | `C:\xaga-win\AAVMF_CODE_64M.fd` |
-| 坏的 DroidVM 固件（留作对照） | `C:\xaga-win\droidvm-prebuilt\usr\share\droidvm\edk2-qemu.fd` |

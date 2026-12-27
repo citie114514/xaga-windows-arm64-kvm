@@ -27,8 +27,7 @@ Disk GUID B99F0D4E-8A23-4EF1-A471-7044214D2865
 | 默认项 | {default} → Windows Setup / ramdisk（要 boot.wim） | **{16fd92b9-f8a4-11f1-b989-4ccc6afde0f0} → "Windows 11" / `\Windows\system32\winload.efi`** |
 | bootmgr device | 无 | `hex: ptype=6 partid=6BBEE5FA-143F-4AFE-9E2B-0CE10359E728 diskid=4F59C802-BCF2-4F59-9D3F-AB29F96F8D26` |
 
-→ 上次的 BCD 是我用 `bcd-fix.py` 从 ISO 模板改出来的半成品；这次是 Windows
-（dism/bcdboot 或 Dism++）原生生成，结构完整。**specialize 的 `Sysprep_Online_Specialize_Bcd`
+原先手改的 BCD 不完整。**specialize 的 `Sysprep_Online_Specialize_Bcd`
 认的就是这个完整性。**
 
 ## 1. qcow2 压制（保持原分区布局）

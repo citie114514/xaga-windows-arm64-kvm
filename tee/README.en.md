@@ -30,7 +30,7 @@ fastboot reboot
 
 > ⚠️ The engineering preloader **only removes auth for writing**; it does **NOT** disable image
 > verification at boot ✗ — `sbc_en` is still 1 and ATF is still verified every boot
-> (see [../docs/05-gotchas.md](../docs/05-gotchas.md)).
+> (see [../docs/en/05-gotchas.md](../docs/en/05-gotchas.md)).
 
 ## (2) Which devices these images fit
 
@@ -194,7 +194,6 @@ because it is the cost of **NoGZ killing GZ** itself ✓
 | ❌ **Don't** | use a KVM-enabled phone as a daily driver |
 | ✅ **Good for** | a spare / idle / dedicated-VM phone |
 | ✅ **Or** | accept "hardware video decoding unavailable" |
-| ✅ **Want both** | go the [mainline Linux](../docs/06-mainline.md) route (different trade-offs) |
 
 > 🛠 **This document used to say "it doesn't affect daily use" — that was wrong** ✗
 > The A/B test at the time only covered KeyMint / Gatekeeper / Widevine / fingerprint,
@@ -356,7 +355,7 @@ Device 1 (original tee_a = f8f286f1…, i.e. the rk patch's own base)
 **→ So "cross-base always breaks" is wrong** ✗, and "a cross-base patch cannot boot" is wrong too ✗.
 
 **What that earlier "boot hang" really was**: the **1–2 minute delay that happens on every boot** ✗
-(see [docs/05-gotchas.md item 12](../docs/05-gotchas.md)) — at the time we didn't wait long enough,
+(see [docs/05-gotchas.md item 1](../docs/en/05-gotchas.md)) — at the time we didn't wait long enough,
 went into fastboot, and interrupted a boot that would have succeeded ✗.
 
 **→ Recommended anyway: use the patch built for your own base** ✓ — not because "otherwise it hangs" ✗,
@@ -423,7 +422,7 @@ adb shell su -c 'dd if=/dev/block/by-name/tee_b bs=4096 2>/dev/null | sha256sum'
 
 We used to state that flashing a stock-base patch onto a device whose base had been updated
 **stops at the second boot screen**. That conclusion rested on **one misdiagnosed test** ✗ —
-**every boot after flashing a NoGZ patch normally hangs at the second screen for 1–2 minutes** (see [docs/05-gotchas.md item 12](../docs/05-gotchas.md)). We simply did not wait
+**every boot after flashing a NoGZ patch normally hangs at the second screen for 1–2 minutes** (see [docs/05-gotchas.md item 1](../docs/en/05-gotchas.md)). We simply did not wait
 long enough ✗.
 
 **→ And the 2026-10-07 device-1 experiment has settled this completely** ✓ ——

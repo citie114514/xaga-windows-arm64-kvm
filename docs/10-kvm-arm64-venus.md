@@ -36,7 +36,7 @@
 - 桌面不黑屏
 - `dxdiag` 显示 D3D 由 WARP 提供
 
-**改动**：`scripts/phone/boot-win.sh` 的显示设备已经包含 `-device virtio-gpu-pci,...,edid=on`，B1 基本就绪，只差 guest 侧装驱动。
+**显示配置**：使用 `-device virtio-gpu-pci,edid=on`，在来宾中验证显示驱动。
 
 ---
 
@@ -1233,46 +1233,7 @@ win11final.qcow2 + KVM → 启动即崩，read_bytes=0
 - `drv3d/` 与 `drv3d_v05/` 两套驱动包（PC 上）
 - `boot-win-dual.sh` / `patch_autologon.sh` / `rdp-drive.rdp` 等脚本
 
-### 21.5 重建所需步骤（按已验证的顺序）
-
-```
-1. 用 win11.vhdx 启动（能引导）
-2. 解决 specialize 硬件检查失败（项目历史难题，见 FINDING-2026-12-13）
-   或：改用能通过 OOBE 建账户的方式
-3. 建本地账户 xaga
-4. 离线写入 AutoAdminLogon + NoLockScreen + ScreenSaveActive=0
-5. 装 viogpu3d v0.5（必须先 pnputil /delete-driver 卸载其它版本）
-6. dual 模式启动（libexec/virgl_render_server 改名为 .bak）
-7. 验证 0x207 增长
-```
-
----
-
 ## 22. 2026-12-15 下午：找回干净基线 win11clean + NVMe + ramfb 出画面
-
-### 22.1 WSL 里的 `w11fresh` 是修好后的
-
-- `/home/citie/winbuild/w11fresh/install.wim` **`wimlib-imagex verify` 100% 通过**（3,520,950,655 B）
-- `win11clean.raw`（64 GiB）就在同一目录：GPT = p1 ESP 300MiB / p2 MSR 16MiB / p3 NTFS 63.7GiB
-- ESP 有 bootaa64.efi / bootmgfw.efi / bcd / boot.stl；系统区 17786 文件
-- **Setup 状态正是工作态**：
-  `SetupType=1  SetupPhase=4  OOBEInProgress=1  SystemSetupInProgress=1
-   CmdLine=oobe\windeploy.exe  SystemPartition=\Device\HarddiskVolume1`
-  `SetupPhase=4`、`LabConfig` 4 项 Bypass 也在（SYSTEM\Setup\LabConfig）
-- SAM 8192 B（初始无账户）
-
-### 22.2 转 qcow2 → 推设备 → NVMe 启动
-
-```
-qemu-img convert -f raw -O qcow2 -c win11clean.raw → 4.02 GB（同当时的 3.8GB）
-HTTP 推到设备 /data/local/tmp/vm/win11clean.qcow2
-```
-
-- **virtio-blk 起不来**：`run-kvm.sh` 用 virtio-blk 时画面 `Display output is not active`、
-  串口停 Boot0002 —— 干净镜像没注入 virtio 驱动（viostor），Windows 认不到盘
-- **换 NVMe**（Windows 自带 stornvme，零注入）：串口显示
-  `BdsDxe: starting Boot0002 "UEFI QEMU NVMe Ctrl win 1"` → **Windows 起来了**
-  （IO 有 1.13 GB 读 / 764 MB 写）
 
 ### 22.3 ramfb 能看到画面
 

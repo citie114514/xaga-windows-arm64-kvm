@@ -432,5 +432,5 @@ Write-Host @"
   想让录屏 / 串流 / QQ 图片也恢复（KVM 与编解码共存）：
        .\flash-vendor-boot.ps1        ← 一键刷 vendor_boot 软编回退补丁（docs/07）
 
-  下一步：装 Windows 11 ARM64 虚拟机 → 见 docs/03-windows-vm.md
+  重启后验证 KVM → 见 docs/01-enable-kvm.md
 "@ -ForegroundColor Green

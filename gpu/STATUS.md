@@ -6,7 +6,7 @@
 
 ---
 
-## 🔴 2026-12-13 00:30 最新：Windows 11 ARM64 在 xaga KVM 上**起不来**
+## 早期 Windows ARM64 引导失败记录
 
 真机跑了 4 种组合（virtio-gpu/ramfb × cpu host/max），全部失败：
 
@@ -18,7 +18,7 @@
 **障碍顺序要更正**：原以为「能启动 → GPU 不行」，实际是
 「UEFI 能启动 → bootmgr 卡死 → 连 GPU 都轮不到」。
 
-详见 [`FINDING-2026-12-12-win11arm64-kvm-boot-hang.md`](FINDING-2026-12-12-win11arm64-kvm-boot-hang.md)。
+后续已成功引导，见 [Windows ARM64 启动复测](FINDING-2026-12-16-woa11-qcow2-boot-ok.md)。
 
 ---
 
@@ -47,24 +47,6 @@ D3D9/10/11 应用
 
 不需要自建 VS2022 + WDK，直接用官方签名包。
 完整方案见 [`WINDOWS-ARM64-PLAN.md`](WINDOWS-ARM64-PLAN.md)。
-
-### 镜像素材已备齐并校验
-
-| 项 | 值 |
-|---|---|
-| 版本 | Windows 11 24H2 **build 26100.10251 arm64** Professional en-us |
-| UUP 文件 | **67 个，8.3 GB** |
-| 校验 | **sha1 全通过：ok=67 / bad=0 / miss=0** |
-| 驱动 | `viogpu3d-arm64x-signed.zip`（2.78 MB）+ `viogpudo-arm64-signed.zip` |
-
-### 当前两个硬阻断
-
-| # | 阻断 | 现状 |
-|---|---|---|
-| A | **本机磁盘不足** | C: 2.13 GB / D: 9.88 GB；构建需约 **23 GB** 临时空间 |
-| B | **xaga 手机离线** | `192.168.31.26` ARP 无条目、全 65535 端口 0 监听 |
-
----
 
 ## ⚠️ 2026-12-12 下午 更正（请先读这段）
 

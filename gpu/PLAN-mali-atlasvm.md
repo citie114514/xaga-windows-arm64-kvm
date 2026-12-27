@@ -6,7 +6,7 @@
 
 ## 一句话
 
-**Windows 11 ARM64 guest + viogpu3d(Venus) + 我们的 QEMU/PanVK 栈 + AtlasVM 的 TCG 调优。**
+**Windows 11 ARM64 guest + viogpu3d(Venus) + 我们的 QEMU/PanVK 栈。**
 如果 0013 让 KVM 通了，CPU 还能跑到原生速度。
 
 ---
@@ -83,7 +83,6 @@ virtio-gpu 驱动（viogpu3d.sys）
 | venus 补丁 0002/0004/0005/0006/0009/0011 | 本仓库 patches/ | ✅ 已验证 |
 | KVM CCSIDR 修复 0013 | 本仓库 patches/ | ⏳ 待设备验证 |
 | PanVK | zenithblue-oss/panvk-kbase-android | ✅ 41/41 通过 |
-| TCG 调优参数 | AtlasVM 逆向 | ✅ 已知 |
 | Windows 11 ARM64 镜像 | 需下载 | ⏳ |
 | viogpu3d ARM64 驱动 | milesbuckton / yttrium releases | ⏳ 需取包 |
 | dbus 显示后端 | AtlasVM 方案 | ⏳ 需实现 |
@@ -117,20 +116,7 @@ virtio-gpu 驱动（viogpu3d.sys）
 2. 从 yttrium releases 或 milesbuckton 仓库取 viogpu3d ARM64 包
 3. 装驱动（需要测试签名模式 `bcdedit /set testsigning on`）
 
-### 第 2 步：QEMU 侧接上 TCG 调优
-
-AtlasVM 的参数直接搬：
-
-```
--accel tcg,thread=multi,split-wx=off,tb-size=256
-```
-
-外加他们的 `-drive cache=unsafe`。
-
-`tlb-initial-entries` 需要打补丁（QEMU 上游没有），约 30 行，
-设计见 `FINDING-atlasvm-tcg.md`。
-
-### 第 3 步：显示后端
+### 第 2 步：显示后端
 
 AtlasVM 用 `-display dbus,addr=<socket>` + 自带 `dbus-daemon-android`
 把画面转给 App。这条路要移植：
@@ -141,7 +127,7 @@ AtlasVM 用 `-display dbus,addr=<socket>` + 自带 `dbus-daemon-android`
 **简化替代**：先用 `-display egl-headless` + VNC 验证 GPU，
 显示体验后做。
 
-### 第 4 步：打包成 App
+### 第 3 步：打包成 App
 
 把 QEMU + 依赖 + PanVK + 驱动包打进 APK，
 照 AtlasVM 的结构（`assets/qemu-arm64-static.zip` + `lib/`）。
